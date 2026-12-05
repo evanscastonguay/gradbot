@@ -57,7 +57,7 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 27. As a demo participant, I want the assistant to gently re-engage if I go quiet, so that there's no dead air.
 28. As a demo participant, I want a pleasant, natural-sounding default voice, so that the demo is impressive.
 29. As a demo participant, I want the live transcript shown on screen, so that the audience can follow what was heard and said.
-30. As a presenter, I want the voice picker to be empty or hidden rather than broken, so that the UI doesn't show errors offline.
+30. As a presenter, I want the voice picker to list the voices that work offline, so that the UI doesn't show errors and `simple_chat` can start a session (it refuses to start without a selected voice).
 
 ### Demo audience / tool calling (`fantasy_shop`)
 
@@ -136,7 +136,7 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 
 **Voice Mapping**
 - One table mapping Gradium `voice_id`s to local voices. Defaults: `simple_chat` default voice → `af_heart`; `fantasy_shop` attendant → `af_bella`; manager → `bm_george`; any unknown or null `voice_id` → `af_heart`. Voice IDs are taken from the demos' existing configuration, not changed in the demos.
-- The voice catalog (voice picker) is not emulated; gradbot already degrades to an empty list.
+- The voice catalog is emulated read-only from the Voice Mapping table: `GET .../voices/[uid]` (what the Python `gradium` client's `voice_get(include_catalog=True)` calls) returns the mapped voices with their Gradium names, `simple_chat`'s default (Skyler) first. Revised in ticket 06: an empty catalog left `simple_chat`'s frontend unable to start ("Select a voice first"). gradbot caches the catalog per process, so the launcher must start after the Fake Gradium Server (as `run` does).
 
 **LLM**
 - Native Ollama via its OpenAI-compatible endpoint (`LLM_BASE_URL=http://127.0.0.1:11434/v1`, dummy key). Default `qwen2.5:7b`; fallback `qwen3:8b` with thinking disabled if the tool-call reliability bar (≥4/5 scripted sword purchases) is not met. Kept resident (`keep_alive` indefinite) during `run`.
@@ -177,7 +177,7 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 - A pluggable in-process STT/TTS backend inside gradbot (revisit only if the extra process/hop becomes a problem — see ADR 0001).
 - Languages other than English (Kyutai STT supports French, but French TTS/voices are not set up or tested).
 - Web-dependent demos (`hotel`, `paris_rental_agent`, `web_voice_search`) and the remaining demos (`business_bank`, `restaurant_ordering`, `npc_3d_game`, `interview_questions`, `lego_voice_assist`, `voice_design`).
-- Emulating Gradium's REST voice catalog or voice design/cloning endpoints.
+- Emulating Gradium's voice design/cloning/upload endpoints (the read-only voice catalog *is* served, from the Voice Mapping table).
 - The remote `gradbot_server`, the OpenAI-realtime server binary, and Twilio telephony.
 - Multi-user or concurrent-session performance; a single presenter session is the target.
 - Docker packaging (no Metal GPU access in containers on macOS).

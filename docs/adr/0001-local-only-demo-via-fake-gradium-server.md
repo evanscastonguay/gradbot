@@ -51,3 +51,9 @@ Decision: the STT Speech Backend is Kyutai `stt-1b-en_fr-candle`, quantized to 4
 A process that has loaded both `sentencepiece` (Kyutai STT tokenizer) and spaCy (Kokoro's misaki G2P) dies with SIGBUS at interpreter exit: sentencepiece's static `absl::Flag` destructors write into a read-only page of its own `__DATA_CONST` segment. Minimal repro: `import sentencepiece, spacy; spacy.blank("en")` then exit (exit 138 and a macOS crash report). `sentencepiece` 0.2.1 crashes the same way; 0.1.99 has no Python 3.12 wheel and a source build failed, so 0.2.0 stays pinned.
 
 Decision: the Fake Gradium Server's CLI flushes its output and leaves with `os._exit` after a clean shutdown (including after uvicorn re-raises SIGINT/SIGTERM), so C++ static destructors never run. The same applies to `gradium-local --download` (setup) and to the test session when both libraries are loaded. Slow tests check exit code 0 and that no new crash report appears. Revisit when a fixed sentencepiece wheel ships.
+
+## Addendum 2026-12-05: read-only voice catalog (ticket 06)
+
+Offline, gradbot's `load_catalog` gets an error from `GET {GRADIUM_BASE_URL}/voices/` and returns `[]`; `simple_chat`'s frontend then refuses to start a session ("Select a voice first"). The original decision (catalog not emulated, empty picker is fine) was wrong for `simple_chat`.
+
+Decision: the Fake Gradium Server serves `GET .../voices/` (list) and `.../voices/{uid}` in the shape the Python `gradium` client returns (`uid`, `name`, `language`, `description`, `tags` with `region`/`gender`), generated from the Voice Mapping table, `simple_chat`'s default voice first. Names are Gradium's; region/gender tags describe the local Kokoro voice. Write endpoints (design, clone, upload) stay out of scope. gradbot caches the catalog per launcher process, so the launcher must start after the server (as `run` does); a launcher started against a server without this endpoint keeps an empty picker until restarted.
