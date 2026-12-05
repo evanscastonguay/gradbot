@@ -1,24 +1,38 @@
 """Gradium STT/TTS websocket protocol (the subset gradbot uses).
 
 All protocol knowledge lives here; Speech Backends are reached only through
-`gradium_local.backends.base`.
+`gradium_local.backends.base`. Every message is a JSON text frame.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
+import logging
 import re
 import uuid
 
+import numpy as np
 from starlette.websockets import WebSocket
+from starlette.websockets import WebSocketDisconnect
 
 from .backends import Backends
+from .backends.base import SttStep
+
+log = logging.getLogger("gradium_local")
 
 ERR_BAD_REQUEST = 400
+ERR_INTERNAL = 500
+
+
+class ProtocolError(Exception):
+    pass
 
 
 async def _infer(backends: Backends, fn, *args):
+    """Run blocking backend code in a worker thread under the shared lock."""
     return await asyncio.to_thread(backends.run_locked, fn, *args)
 
 
@@ -26,28 +40,179 @@ async def _send(ws: WebSocket, msg: dict) -> None:
     await ws.send_text(json.dumps(msg))
 
 
-async def _setup(ws: WebSocket) -> dict:
-    msg = json.loads(await ws.receive_text())
+async def _send_error(ws: WebSocket, message: str, code: int = ERR_BAD_REQUEST):
+    await _send(ws, {"type": "error", "code": code, "message": message})
+
+
+async def _receive(ws: WebSocket) -> dict | None:
+    """Next client message as a dict; None when the client went away.
+
+    Raises ProtocolError for anything that is not a JSON object text frame
+    with a string `type`.
+    """
+    message = await ws.receive()
+    if message["type"] == "websocket.disconnect":
+        return None
+    text = message.get("text")
+    if text is None:
+        raise ProtocolError("binary frames are not supported; send JSON text")
+    try:
+        msg = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ProtocolError(f"invalid JSON: {e}") from None
+    if not isinstance(msg, dict) or not isinstance(msg.get("type"), str):
+        raise ProtocolError("message must be a JSON object with a 'type'")
     return msg
+
+
+def _json_config(setup: dict) -> dict:
+    raw = setup.get("json_config")
+    if not raw:
+        return {}
+    try:
+        cfg = json.loads(raw) if isinstance(raw, str) else raw
+    except json.JSONDecodeError as e:
+        raise ProtocolError(f"invalid json_config: {e}") from None
+    return cfg if isinstance(cfg, dict) else {}
+
+
+async def _receive_setup(ws: WebSocket) -> dict | None:
+    msg = await _receive(ws)
+    if msg is not None and msg["type"] != "setup":
+        raise ProtocolError(f"expected 'setup' first, got {msg['type']!r}")
+    return msg
+
+
+def _decode_pcm16(msg: dict) -> np.ndarray:
+    audio = msg.get("audio")
+    if not isinstance(audio, str):
+        raise ProtocolError("'audio' must be a base64 string")
+    try:
+        data = base64.b64decode(audio, validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise ProtocolError(f"invalid base64 audio: {e}") from None
+    if len(data) % 2:
+        data = data[:-1]
+    return np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+
+
+# --------------------------------------------------------------------------
+# STT
+# --------------------------------------------------------------------------
+
+MIN_VAD_ENTRIES = 3
+
+
+def _vad_json(step: SttStep) -> list[dict]:
+    vad = [
+        {"horizon_s": v.horizon_s, "inactivity_prob": v.inactivity_prob}
+        for v in step.vad
+    ] or [{"horizon_s": 0.5, "inactivity_prob": 0.0}]
+    while len(vad) < MIN_VAD_ENTRIES:
+        vad.append(dict(vad[-1]))
+    return vad
 
 
 async def handle_stt(ws: WebSocket, backends: Backends) -> None:
     await ws.accept()
-    setup = await _setup(ws)
     stt = backends.stt
-    await _send(
-        ws,
-        {
-            "type": "ready",
-            "model_name": setup.get("model_name") or "default",
-            "sample_rate": stt.sample_rate,
-            "frame_size": stt.frame_size,
-            "delay_in_frames": stt.delay_in_frames,
-            "text_stream_names": ["transcript"],
-            "request_id": str(uuid.uuid4()),
-        },
-    )
-    await ws.close()
+    stream = None
+    try:
+        setup = await _receive_setup(ws)
+        if setup is None:
+            return
+        language = _json_config(setup).get("language") or "en"
+        stream = await _infer(backends, stt.new_stream, language)
+        await _send(
+            ws,
+            {
+                "type": "ready",
+                "model_name": setup.get("model_name") or "default",
+                "sample_rate": stt.sample_rate,
+                "frame_size": stt.frame_size,
+                "delay_in_frames": stt.delay_in_frames,
+                "text_stream_names": ["transcript"],
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        frame_s = stt.frame_size / stt.sample_rate
+        pending = np.zeros(0, dtype=np.float32)
+        step_idx = 0
+
+        async def run_step(frame: np.ndarray) -> None:
+            nonlocal step_idx
+            step: SttStep = await _infer(backends, stream.step, frame)
+            for word in step.words:
+                await _send(
+                    ws,
+                    {
+                        "type": "text",
+                        "text": word.text,
+                        "start_s": word.start_s,
+                        "stream_id": 0,
+                    },
+                )
+            step_idx += 1
+            await _send(
+                ws,
+                {
+                    "type": "step",
+                    "step_idx": step_idx - 1,
+                    "step_duration_s": frame_s,
+                    "total_duration_s": step_idx * frame_s,
+                    "vad": _vad_json(step),
+                },
+            )
+
+        while True:
+            try:
+                msg = await _receive(ws)
+            except ProtocolError as e:
+                await _send_error(ws, str(e))
+                continue
+            if msg is None:
+                return
+            kind = msg["type"]
+            if kind == "audio":
+                try:
+                    pcm = _decode_pcm16(msg)
+                except ProtocolError as e:
+                    await _send_error(ws, str(e))
+                    continue
+                pending = np.concatenate([pending, pcm])
+                while len(pending) >= stt.frame_size:
+                    frame, pending = (
+                        pending[: stt.frame_size],
+                        pending[stt.frame_size :],
+                    )
+                    await run_step(frame)
+            elif kind == "flush":
+                await _send(
+                    ws, {"type": "flushed", "flush_id": msg.get("flush_id", 0)}
+                )
+            elif kind == "end_of_stream":
+                if len(pending):
+                    frame = np.zeros(stt.frame_size, dtype=np.float32)
+                    frame[: len(pending)] = pending
+                    await run_step(frame)
+                await _send(ws, {"type": "end_of_stream"})
+                await ws.close()
+                return
+            else:
+                await _send_error(ws, f"unexpected message type {kind!r}")
+    except ProtocolError as e:
+        await _send_error(ws, str(e))
+        await ws.close()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if stream is not None:
+            stream.close()
+
+
+# --------------------------------------------------------------------------
+# App
+# --------------------------------------------------------------------------
 
 
 def _normalize(path: str) -> str:
@@ -55,7 +220,7 @@ def _normalize(path: str) -> str:
 
 
 def create_app(backends: Backends):
-    """Plain ASGI app: routes on the path suffix, so any base path (and a
+    """Plain ASGI app routing on the path suffix, so any base path (and a
     doubled slash after it) works."""
 
     async def app(scope, receive, send):
