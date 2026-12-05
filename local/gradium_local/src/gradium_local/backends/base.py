@@ -58,6 +58,11 @@ class VadPrediction:
     inactivity_prob: float
 
 
+# Horizon labels of the 4 VAD predictions every STT step carries (Kyutai
+# STT's 4 heads); gradbot reads entry 2.
+HORIZONS_S = (0.5, 1.0, 2.0, 3.0)
+
+
 @dataclass(frozen=True)
 class SttStep:
     """Output for one frame of input audio.

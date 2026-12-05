@@ -23,6 +23,7 @@ from conftest import recv_json
 from conftest import recv_until
 from conftest import tts_setup
 from gradium_local.backends import Backends
+from gradium_local.backends.base import BackendLoadError
 from gradium_local.backends.kyutai_tts import Frame
 from gradium_local.backends.kyutai_tts import KyutaiTtsBackend
 from gradium_local.backends.stub import StubSttBackend
@@ -256,3 +257,10 @@ def test_missing_weights_fail_fast_with_a_clear_error(tmp_path):
     assert "kyutai/tts-1.6b-en_fr" in proc.stderr
     assert "setup" in proc.stderr.lower() or "download" in proc.stderr.lower()
     assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize("value", ["0", "three"])
+def test_bad_first_words_env_is_a_clean_load_error(monkeypatch, value):
+    monkeypatch.setenv("GRADIUM_LOCAL_KYUTAI_TTS_FIRST_WORDS", value)
+    with pytest.raises(BackendLoadError, match="KYUTAI_TTS_FIRST_WORDS"):
+        KyutaiTtsBackend(synthesizer=FakeSynthesizer())

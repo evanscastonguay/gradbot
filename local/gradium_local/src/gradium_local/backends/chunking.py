@@ -15,10 +15,12 @@ calls `_produced(seconds)` for every piece of audio it yields.
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from collections.abc import Iterator
 
+from .base import BackendLoadError
 from .base import TtsChunk
 from .base import TtsStream
 
@@ -43,6 +45,40 @@ FIRST_CHUNK_MIN_WORDS = 3
 STARVING_LEAD_S = 0.5
 STARVING_MIN_WORDS = 3
 _WORD = re.compile(r"\S+(?=\s)")
+# Speak buffered text with no boundary yet after this much client silence.
+DEFAULT_IDLE_S = 0.4
+WARMUP_TEXT = "Hello there, warming up."
+
+
+def chunking_config(
+    prefix: str, idle_flush_s: float | None, first_words: int | None
+) -> tuple[float | None, int]:
+    """Resolve a chunked backend's `(idle_flush_s, first_words)`.
+
+    Arguments left as None are read from `{prefix}_IDLE_S` and
+    `{prefix}_FIRST_WORDS` (defaults `DEFAULT_IDLE_S`, `FIRST_CHUNK_WORDS`).
+    An idle flush of 0 disables it (None). Bad values raise
+    `BackendLoadError`, reported without a traceback.
+    """
+    if idle_flush_s is None:
+        name = f"{prefix}_IDLE_S"
+        raw = os.environ.get(name, str(DEFAULT_IDLE_S))
+        try:
+            idle_flush_s = float(raw)
+        except ValueError:
+            raise BackendLoadError(f"{name} must be a number: {raw!r}") from None
+    if first_words is None:
+        name = f"{prefix}_FIRST_WORDS"
+        raw = os.environ.get(name, str(FIRST_CHUNK_WORDS))
+        try:
+            first_words = int(raw)
+        except ValueError:
+            raise BackendLoadError(f"{name} must be an integer: {raw!r}") from None
+        if first_words < 1:
+            raise BackendLoadError(f"{name} must be >= 1: {first_words}")
+    elif first_words < 1:
+        raise BackendLoadError(f"first_words must be >= 1: {first_words}")
+    return idle_flush_s or None, first_words
 
 
 class ChunkedTtsStream(TtsStream):

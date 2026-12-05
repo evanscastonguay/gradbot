@@ -3,7 +3,8 @@
 Idempotent: every step is skipped or quick when already done, so an
 interrupted setup can simply be re-run. Steps:
 1. prerequisites (Apple Silicon, >= 16 GB RAM, Ollama, uv, Rust, free disk)
-2. LLMs: `ollama pull qwen2.5:3b` and the `qwen3:8b` fallback
+2. LLMs: `ollama pull qwen2.5:3b`, the `qwen3:8b` fallback and the
+   `LLM_MODEL` override, if any
 3. Fake Gradium Server environment (`local/gradium_local/.venv`, pinned lock)
 4. STT/TTS weights (Kyutai STT, Kokoro + voices; spaCy model is a pinned dep)
    downloaded by loading the backends once, then verified offline; with
@@ -25,10 +26,8 @@ from .checks import llm_missing
 from .checks import prerequisite_problems
 from .checks import probe_machine
 from .config import CARGO_TARGET_DIR
-from .config import DEFAULT_LLM
 from .config import DEMOS_DIR
 from .config import DEMOS_PY
-from .config import FALLBACK_LLM
 from .config import GRADIUM_CLI
 from .config import GRADIUM_DIR
 from .config import HOST
@@ -37,6 +36,7 @@ from .config import LOGS_DIR
 from .config import OLLAMA_PORT
 from .config import OLLAMA_URL
 from .config import REPO
+from .config import llm_models
 from .config import tts_backends
 from .disk import human
 from .disk import tree_size
@@ -147,7 +147,6 @@ def report_disk(
 def main() -> None:
     import shutil
 
-    skip_fallback = os.environ.get("LOCAL_SKIP_FALLBACK_LLM") == "1"
     tts = tts_backends(os.environ)
     step("checking prerequisites")
     problems = prerequisite_problems(probe_machine(REPO))
@@ -161,7 +160,7 @@ def main() -> None:
 
     try:
         step("pulling LLMs with Ollama")
-        llm_sizes = pull_llms([DEFAULT_LLM] + ([] if skip_fallback else [FALLBACK_LLM]))
+        llm_sizes = pull_llms(llm_models(os.environ))
 
         step("Fake Gradium Server environment")
         sh(["uv", "sync", "--frozen", "--project", GRADIUM_DIR])

@@ -53,7 +53,9 @@ from .base import TtsChunk
 from .base import TtsStream
 from .base import TtsWord
 from .chunking import FIRST_CHUNK_WORDS
+from .chunking import WARMUP_TEXT
 from .chunking import ChunkedTtsStream
+from .chunking import chunking_config
 
 log = logging.getLogger("gradium_local.kyutai_tts")
 
@@ -65,8 +67,6 @@ VOICE_REVISION = "323332d33f997de8394f24a193e1a76df720e01a"
 MODEL_RATE = 24_000
 OUT_RATE = 48_000
 STEP_S = 0.08  # Mimi frame: 1920 samples at 24 kHz, 12.5 Hz
-DEFAULT_IDLE_S = 0.4
-WARMUP_TEXT = "Hello there, warming up."
 # Generation settings from upstream delayed-streams-modeling tts_mlx.py.
 TEMP = 0.6
 CFG_CONDITIONING = 1.0
@@ -405,6 +405,10 @@ class KyutaiTtsBackend(TtsBackend):
         idle_flush_s: float | None = None,
         first_words: int | None = None,
     ):
+        # Validated before loading the model: a bad value fails fast.
+        self.idle_flush_s, self.first_words = chunking_config(
+            "GRADIUM_LOCAL_KYUTAI_TTS", idle_flush_s, first_words
+        )
         if synthesizer is None:
             bits = int(os.environ.get("GRADIUM_LOCAL_KYUTAI_TTS_BITS", "8"))
             if bits not in (0, 4, 8):
@@ -414,23 +418,7 @@ class KyutaiTtsBackend(TtsBackend):
             synthesizer = KyutaiSynthesizer(
                 kyutai_voices_in_use(), bits, _allow_download()
             )
-        if idle_flush_s is None:
-            idle_flush_s = float(
-                os.environ.get("GRADIUM_LOCAL_KYUTAI_TTS_IDLE_S", DEFAULT_IDLE_S)
-            )
-        if first_words is None:
-            first_words = int(
-                os.environ.get(
-                    "GRADIUM_LOCAL_KYUTAI_TTS_FIRST_WORDS", FIRST_CHUNK_WORDS
-                )
-            )
-        if first_words < 1:
-            raise BackendLoadError(
-                f"GRADIUM_LOCAL_KYUTAI_TTS_FIRST_WORDS must be >= 1: {first_words}"
-            )
         self._synth = synthesizer
-        self.idle_flush_s = idle_flush_s or None
-        self.first_words = first_words
 
     def warmup(self) -> None:
         self._synth.warmup()

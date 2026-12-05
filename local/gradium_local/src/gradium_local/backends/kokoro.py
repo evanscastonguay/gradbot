@@ -39,7 +39,9 @@ from .base import TtsChunk
 from .base import TtsStream
 from .base import TtsWord
 from .chunking import FIRST_CHUNK_WORDS
+from .chunking import WARMUP_TEXT
 from .chunking import ChunkedTtsStream
+from .chunking import chunking_config
 
 log = logging.getLogger("gradium_local.kokoro")
 
@@ -48,8 +50,6 @@ KOKORO_REPO = "hexgrad/Kokoro-82M"
 # Pinned so a cached snapshot is found offline and never silently changes.
 KOKORO_REVISION = "f3ff3571791e39611d31c381e3a41a3af07b4987"
 KOKORO_WEIGHTS = "kokoro-v1_0.pth"
-DEFAULT_IDLE_S = 0.4
-WARMUP_TEXT = "Hello there, warming up."
 # espeak-ng keeps its data path in a fixed 160-byte buffer and silently
 # falls back to a bogus build path (then aborts) when it is longer.
 ESPEAK_MAX_PATH = 160
@@ -292,22 +292,14 @@ class KokoroTtsBackend(TtsBackend):
         idle_flush_s: float | None = None,
         first_words: int | None = None,
     ):
+        # Validated before loading the model: a bad value fails fast.
+        self.idle_flush_s, self.first_words = chunking_config(
+            "GRADIUM_LOCAL_KOKORO", idle_flush_s, first_words
+        )
         if synthesizer is None:
             device = os.environ.get("GRADIUM_LOCAL_KOKORO_DEVICE", "cpu")
             synthesizer = KokoroSynthesizer(kokoro_voices_in_use(), device)
-        if idle_flush_s is None:
-            idle_flush_s = float(
-                os.environ.get("GRADIUM_LOCAL_KOKORO_IDLE_S", DEFAULT_IDLE_S)
-            )
-        if first_words is None:
-            first_words = int(
-                os.environ.get("GRADIUM_LOCAL_KOKORO_FIRST_WORDS", FIRST_CHUNK_WORDS)
-            )
-        if first_words < 1:
-            raise ValueError(f"GRADIUM_LOCAL_KOKORO_FIRST_WORDS must be >= 1: {first_words}")
         self._synth = synthesizer
-        self.idle_flush_s = idle_flush_s or None
-        self.first_words = first_words
 
     def warmup(self) -> None:
         self._synth.warmup()

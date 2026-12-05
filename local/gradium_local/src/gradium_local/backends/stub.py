@@ -17,6 +17,7 @@ from collections.abc import Iterator
 
 import numpy as np
 
+from .base import HORIZONS_S
 from .base import SttBackend
 from .base import SttStep
 from .base import SttStream
@@ -28,7 +29,6 @@ from .base import TtsWord
 from .base import VadPrediction
 
 DEFAULT_WORDS = "hello can you help me"
-HORIZONS_S = (0.5, 1.0, 2.0, 3.0)
 SPEECH_PROB = 0.05
 SILENCE_PROB = 0.95
 RMS_THRESHOLD = 0.01

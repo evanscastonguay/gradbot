@@ -34,6 +34,7 @@ TTS_BACKENDS: dict[str, str] = {
 }
 
 DEFAULT_STT = "kyutai"
+# Mirrored in localmode.config.DEFAULT_TTS (stdlib-only, cannot import this).
 DEFAULT_TTS = "kokoro"
 
 T = TypeVar("T")

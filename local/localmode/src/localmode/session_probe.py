@@ -25,7 +25,6 @@ import json
 import os
 import sys
 import time
-import wave
 from pathlib import Path
 
 DEMOS = Path(__file__).resolve().parents[4] / "demos"
@@ -33,12 +32,13 @@ sys.path.insert(0, str(DEMOS))
 os.chdir(DEMOS)
 
 import gradbot  # noqa: E402
+from probe_audio import CHUNK_BYTES  # noqa: E402
+from probe_audio import RATE  # noqa: E402
+from probe_audio import read_pcm_wav  # noqa: E402
+from probe_audio import send_paced  # noqa: E402
 from simple_chat.main import cfg  # noqa: E402
 from simple_chat.main import make_config  # noqa: E402
 
-RATE = 24_000
-CHUNK = 1920
-CHUNK_S = CHUNK / RATE
 TIMEOUT_S = 60
 GREETING_QUIET_S = 0.8  # no greeting audio for this long = greeting heard
 
@@ -47,9 +47,7 @@ async def main(wav_path: str | None, speech_end_s: float | None) -> dict:
     """wav_path None: greeting-only warm-up, stop at the first greeting audio."""
     speech = b""
     if wav_path is not None:
-        with wave.open(wav_path, "rb") as w:
-            assert w.getframerate() == RATE and w.getnchannels() == 1
-            speech = w.readframes(w.getnframes())
+        speech = read_pcm_wav(wav_path)
     if speech_end_s is None:
         speech_end_s = len(speech) / 2 / RATE
     inp, out = await gradbot.run(
@@ -63,33 +61,28 @@ async def main(wav_path: str | None, speech_end_s: float | None) -> dict:
     done = asyncio.Event()
     t0 = time.monotonic()
 
+    def next_chunk(idx: int) -> bytes:
+        if state["phase"] == "speak" and state["speak_from"] is None:
+            state["speak_from"] = idx
+        if state["speak_from"] is None:
+            return bytes(CHUNK_BYTES)
+        off = (idx - state["speak_from"]) * CHUNK_BYTES
+        if state["speech_end_at"] is None and off / 2 / RATE >= speech_end_s:
+            state["speech_end_at"] = time.monotonic()
+            r["speech_end_s"] = round(state["speech_end_at"] - t0, 2)
+        return speech[off : off + CHUNK_BYTES].ljust(CHUNK_BYTES, b"\0")
+
+    def greeting_heard(_: int) -> None:
+        if (
+            state["phase"] == "greeting"
+            and state.get("greeting_generated")
+            and time.monotonic() - state["last_audio"] > GREETING_QUIET_S
+        ):
+            r["greeting_done_s"] = round(time.monotonic() - t0, 2)
+            state["phase"] = "speak"
+
     async def send() -> None:
-        idx = 0
-        start = time.monotonic()
-        size = CHUNK * 2
-        while not done.is_set():
-            chunk = bytes(size)
-            if state["speak_from"] is not None:
-                off = (idx - state["speak_from"]) * size
-                if off < len(speech):
-                    chunk = speech[off : off + size].ljust(size, b"\0")
-                if state["speech_end_at"] is None and off / 2 / RATE >= speech_end_s:
-                    state["speech_end_at"] = time.monotonic()
-                    r["speech_end_s"] = round(state["speech_end_at"] - t0, 2)
-            await inp.send_audio(chunk)
-            idx += 1
-            if (
-                state["phase"] == "greeting"
-                and state.get("greeting_generated")
-                and time.monotonic() - state["last_audio"] > GREETING_QUIET_S
-            ):
-                r["greeting_done_s"] = round(time.monotonic() - t0, 2)
-                state["phase"] = "speak"
-            delay = start + idx * CHUNK_S - time.monotonic()
-            if delay > 0:
-                await asyncio.sleep(delay)
-            if state["phase"] == "speak" and state["speak_from"] is None:
-                state["speak_from"] = idx
+        await send_paced(inp.send_audio, next_chunk, done, greeting_heard)
 
     async def receive() -> None:
         while (msg := await out.receive()) is not None:

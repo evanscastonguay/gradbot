@@ -12,13 +12,21 @@ import subprocess
 import pytest
 
 from localmode.checks import port_in_use
+from localmode.config import DEMOS_PY
+from localmode.config import DEMOS_UVICORN
 from localmode.config import GRADIUM_CLI
 from localmode.config import LOCAL
 
 RUN = LOCAL / "bin" / "run"
 
 pytestmark = [
-    pytest.mark.skipif(not GRADIUM_CLI.exists(), reason="run local/bin/setup first"),
+    # Every environment run checks first: with one missing, run stops at
+    # "run local/bin/setup first" before the checks under test.
+    pytest.mark.skipif(
+        not all(p.exists() for p in (GRADIUM_CLI, DEMOS_UVICORN, DEMOS_PY)),
+        reason="environments not built (run local/bin/setup): needs "
+        "local/gradium_local/.venv and demos/.venv",
+    ),
     pytest.mark.skipif(
         port_in_use(8000) or port_in_use(8765), reason="Local Mode ports in use"
     ),

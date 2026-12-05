@@ -24,7 +24,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import wave
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -35,12 +34,13 @@ os.chdir(SHOP_DIR)
 import game  # noqa: E402
 import gradbot  # noqa: E402
 from gradbot.websocket import ToolHandle  # noqa: E402
+from probe_audio import CHUNK_BYTES  # noqa: E402
+from probe_audio import RATE  # noqa: E402
+from probe_audio import read_pcm_wav  # noqa: E402
+from probe_audio import send_paced  # noqa: E402
 from shop_script import Customer  # noqa: E402
 from shop_script import judge  # noqa: E402
 
-RATE = 24_000
-CHUNK = 1920
-CHUNK_S = CHUNK / RATE
 QUIET_S = 1.5  # shop silent this long (and no tool running) = customer's turn
 TURN_TIMEOUT_S = 60
 SESSION_TIMEOUT_S = 420
@@ -56,9 +56,7 @@ def synthesize(text: str, tmp: str) -> bytes:
         + ["--data-format=LEI16@24000", text],
         check=True,
     )
-    with wave.open(path, "rb") as w:
-        assert w.getframerate() == RATE and w.getnchannels() == 1
-        return bytes(int(0.3 * RATE) * 2) + w.readframes(w.getnframes())
+    return bytes(int(0.3 * RATE) * 2) + read_pcm_wav(path)
 
 
 class FakeWebSocket:
@@ -110,24 +108,18 @@ async def main() -> dict:
     def now() -> float:
         return round(time.monotonic() - t0, 2)
 
+    def next_chunk(_: int) -> bytes:
+        off = speech["off"]
+        if off is None:
+            return bytes(CHUNK_BYTES)
+        speech["off"] = off + CHUNK_BYTES
+        if speech["off"] >= len(speech["pcm"]):
+            speech["off"] = None
+            speech["end_at"] = time.monotonic()
+        return speech["pcm"][off : off + CHUNK_BYTES].ljust(CHUNK_BYTES, b"\0")
+
     async def send() -> None:
-        idx = 0
-        start = time.monotonic()
-        size = CHUNK * 2
-        while not done.is_set():
-            chunk = bytes(size)
-            if speech["off"] is not None:
-                off = speech["off"]
-                chunk = speech["pcm"][off : off + size].ljust(size, b"\0")
-                speech["off"] = off + size
-                if speech["off"] >= len(speech["pcm"]):
-                    speech["off"] = None
-                    speech["end_at"] = time.monotonic()
-            await inp.send_audio(chunk)
-            idx += 1
-            delay = start + idx * CHUNK_S - time.monotonic()
-            if delay > 0:
-                await asyncio.sleep(delay)
+        await send_paced(inp.send_audio, next_chunk, done)
 
     async def run_tool(handle: ToolHandle, called_at: float) -> None:
         audio_before = r["audio_s"]

@@ -26,12 +26,17 @@ _HOP_HEADERS = {"host", "content-length", "transfer-encoding", "connection"}
 
 
 class Rechunker:
-    """Rewrites one SSE stream line by line (`feed` each line in order)."""
+    """Rewrites one SSE stream line by line (`feed` each line in order, then
+    `finish` at end of stream)."""
 
     def __init__(self) -> None:
         self._held = ""
+        self._last: dict | None = None  # template for a synthesized event
 
     def feed(self, line: bytes) -> bytes:
+        if line.startswith(b"data: [DONE]"):
+            # Stream ended without a finish_reason chunk: speak what is held.
+            return self.finish() + line
         if not line.startswith(b"data: {"):
             return line
         try:
@@ -40,6 +45,7 @@ class Rechunker:
             delta = choice["delta"]
         except (ValueError, KeyError, IndexError, TypeError):
             return line
+        self._last = event
         content = delta.get("content")
         plain_text = (
             content is not None
@@ -56,6 +62,16 @@ class Rechunker:
         else:
             return line
         return b"data: " + json.dumps(event).encode() + b"\n"
+
+    def finish(self) -> bytes:
+        """The held text as one last SSE event (empty if nothing is held)."""
+        if not self._held or self._last is None:
+            return b""
+        event = dict(self._last)
+        delta = {"content": self._held}
+        event["choices"] = [{"index": 0, "delta": delta, "finish_reason": None}]
+        self._held = ""
+        return b"data: " + json.dumps(event).encode() + b"\n\n"
 
 
 def make_handler(upstream: str):
@@ -97,6 +113,8 @@ def make_handler(upstream: str):
                     out = rechunk.feed(line)
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(out), out))
                     self.wfile.flush()
+                if out := rechunk.finish():
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(out), out))
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
 

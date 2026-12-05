@@ -76,3 +76,26 @@ def test_pin_and_unload(fake):
     ollama.unload(fake, "qwen2.5:7b")
     (_, pin), (_, unload) = FakeOllama.requests
     assert pin["keep_alive"] == -1 and unload["keep_alive"] == 0
+
+
+def test_unpin_hands_residency_back_to_the_server_default(fake):
+    ollama.unpin(fake, "qwen2.5:7b")
+    ((_, body),) = FakeOllama.requests
+    assert body["model"] == "qwen2.5:7b" and "keep_alive" not in body
+
+
+def test_run_unloads_the_model_only_from_an_ollama_it_started(fake):
+    from localmode.run import release_llm
+
+    release_llm(fake, "qwen2.5:7b", started_ollama=True)
+    assert [b["keep_alive"] for _, b in FakeOllama.requests] == [0]
+
+
+def test_run_leaves_a_pre_existing_ollamas_model_loaded(fake):
+    # Story 15: a shared Ollama (e.g. serving a live demo) keeps its model;
+    # run only drops its own indefinite pin.
+    from localmode.run import release_llm
+
+    release_llm(fake, "qwen2.5:7b", started_ollama=False)
+    assert FakeOllama.requests
+    assert all("keep_alive" not in b for _, b in FakeOllama.requests)

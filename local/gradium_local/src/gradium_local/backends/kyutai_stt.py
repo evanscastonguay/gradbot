@@ -29,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .base import HORIZONS_S
 from .base import BackendLoadError
 from .base import SttBackend
 from .base import SttStep
@@ -39,8 +40,6 @@ from .base import VadPrediction
 log = logging.getLogger(__name__)
 
 HF_REPO = "kyutai/stt-1b-en_fr-candle"
-# Horizon labels for the 4 VAD heads; gradbot reads entry 2 (head 2).
-HORIZONS_S = (0.5, 1.0, 2.0, 3.0)
 # Heads read 0.0 for the first steps of a stream and need ~6 steps to rise
 # even on silence; report "inactive" until the model has settled so a new
 # stream opened while the bot speaks is not taken for a barge-in.

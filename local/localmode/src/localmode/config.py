@@ -32,6 +32,8 @@ DEMOS = ("simple_chat", "fantasy_shop")
 
 # TTS Speech Backend: Kokoro by default; `LOCAL_TTS=kyutai` opts in to
 # Kyutai TTS (setup then also downloads its ~4 GB of weights and voices).
+# Mirrors gradium_local.backends.DEFAULT_TTS: localmode is stdlib-only (it
+# runs before gradium_local is installed), so it cannot import it.
 DEFAULT_TTS = "kokoro"
 
 
@@ -43,6 +45,19 @@ def tts_backends(environ: Mapping[str, str]) -> list[str]:
     """TTS backends setup must make available offline (default first)."""
     selected = selected_tts(environ)
     return [DEFAULT_TTS] + ([selected] if selected != DEFAULT_TTS else [])
+
+
+def llm_models(environ: Mapping[str, str]) -> list[str]:
+    """LLMs setup pulls: the default, the fallback (unless
+    LOCAL_SKIP_FALLBACK_LLM=1) and an LLM_MODEL override, so that `run`
+    with the same override works offline."""
+    models = [DEFAULT_LLM]
+    if environ.get("LOCAL_SKIP_FALLBACK_LLM") != "1":
+        models.append(FALLBACK_LLM)
+    override = environ.get("LLM_MODEL")
+    if override and override not in models:
+        models.append(override)
+    return models
 
 
 # Interpreters and entry points created by setup.

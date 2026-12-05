@@ -68,6 +68,12 @@ def pin(base_url: str, model: str) -> None:
     )
 
 
+def unpin(base_url: str, model: str) -> None:
+    """Drop an indefinite pin: with no `keep_alive`, the server's own default
+    applies again (the model stays loaded until it expires, if ever)."""
+    _post(f"{base_url}/api/generate", {"model": model, "stream": False}, 60.0)
+
+
 def unload(base_url: str, model: str) -> None:
     _post(
         f"{base_url}/api/generate",

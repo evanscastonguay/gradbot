@@ -19,6 +19,7 @@ from conftest import recv_json
 from conftest import recv_until
 from conftest import tts_setup
 from gradium_local.backends import Backends
+from gradium_local.backends.base import BackendLoadError
 from gradium_local.backends.kokoro import KokoroTtsBackend
 from gradium_local.backends.kokoro import Segment
 from gradium_local.backends.kokoro import Token
@@ -72,10 +73,14 @@ class FakeSynthesizer:
         )
 
 
-def kokoro_server(synth: FakeSynthesizer, first_words: int | None = 5) -> RunningServer:
+def kokoro_server(
+    synth: FakeSynthesizer, first_words: int | None = 5
+) -> RunningServer:
     # Chunking tests below were written for a 5-word first chunk; the
     # default (3) is covered by its own test.
-    backend = KokoroTtsBackend(synthesizer=synth, idle_flush_s=IDLE_S, first_words=first_words)
+    backend = KokoroTtsBackend(
+        synthesizer=synth, idle_flush_s=IDLE_S, first_words=first_words
+    )
     return RunningServer(create_app(Backends(stt=StubSttBackend(), tts=backend)))
 
 
@@ -172,7 +177,25 @@ async def test_default_first_chunk_is_three_words(monkeypatch):
     with kokoro_server(synth, first_words=None) as srv:
         async with connect(srv.ws("speech/tts")) as ws:
             await synthesize(ws, "The weather today is sunny and warm.")
-    assert [text for text, _ in synth.calls] == ["The weather today", "is sunny and warm."]
+    assert [text for text, _ in synth.calls] == [
+        "The weather today",
+        "is sunny and warm.",
+    ]
+
+
+@pytest.mark.parametrize("value", ["0", "three"])
+def test_bad_first_words_env_is_a_clean_load_error(monkeypatch, value):
+    # Reported as a one-line load error by `python -m gradium_local`, not a
+    # traceback.
+    monkeypatch.setenv("GRADIUM_LOCAL_KOKORO_FIRST_WORDS", value)
+    with pytest.raises(BackendLoadError, match="GRADIUM_LOCAL_KOKORO_FIRST_WORDS"):
+        KokoroTtsBackend(synthesizer=FakeSynthesizer())
+
+
+def test_bad_idle_env_is_a_clean_load_error(monkeypatch):
+    monkeypatch.setenv("GRADIUM_LOCAL_KOKORO_IDLE_S", "soon")
+    with pytest.raises(BackendLoadError, match="GRADIUM_LOCAL_KOKORO_IDLE_S"):
+        KokoroTtsBackend(synthesizer=FakeSynthesizer())
 
 
 async def test_first_chunk_flushes_at_the_first_clause_of_three_words(server, synth):

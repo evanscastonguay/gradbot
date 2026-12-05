@@ -101,3 +101,25 @@ def test_setup_fetches_kyutai_tts_only_when_opted_in():
     assert tts_backends({"LOCAL_TTS": "kokoro"}) == ["kokoro"]
     # Kokoro stays installed as the default even when Kyutai is selected.
     assert tts_backends({"LOCAL_TTS": "kyutai"}) == ["kokoro", "kyutai"]
+
+
+def test_setup_pulls_the_default_llm_and_fallback():
+    from localmode.config import llm_models
+
+    assert llm_models({}) == ["qwen2.5:3b", "qwen3:8b"]
+    assert llm_models({"LOCAL_SKIP_FALLBACK_LLM": "1"}) == ["qwen2.5:3b"]
+
+
+def test_setup_also_pulls_an_overridden_llm():
+    # `LLM_MODEL=qwen2.5:7b local/bin/setup` makes the 7B usable offline.
+    from localmode.config import llm_models
+
+    assert llm_models({"LLM_MODEL": "qwen2.5:7b"}) == [
+        "qwen2.5:3b",
+        "qwen3:8b",
+        "qwen2.5:7b",
+    ]
+    assert llm_models({"LLM_MODEL": "qwen3:8b"}) == ["qwen2.5:3b", "qwen3:8b"]
+    assert llm_models(
+        {"LLM_MODEL": "qwen2.5:7b", "LOCAL_SKIP_FALLBACK_LLM": "1"}
+    ) == ["qwen2.5:3b", "qwen2.5:7b"]

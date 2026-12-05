@@ -4,8 +4,8 @@ Order: offline preflight -> Ollama (only if not already running) -> LLM
 shim (gradbot -> shim -> Ollama, see llm_shim.py) -> Fake
 Gradium Server (health = models loaded and warm) -> demo launcher (allowlist)
 -> warm-up (LLM resident, STT + TTS round trip) -> URLs. Ctrl-C stops exactly
-the processes started here; a pre-existing Ollama keeps running (its model
-is unloaded to free memory).
+the processes started here; a pre-existing Ollama keeps running with its
+model loaded (run only drops its own pin, see `release_llm`).
 """
 
 from __future__ import annotations
@@ -93,6 +93,20 @@ def wait_http(url: str, timeout: float, sup: Supervisor, what: str) -> None:
 
 def _interrupt(*_) -> None:
     raise KeyboardInterrupt
+
+
+def release_llm(base_url: str, model: str, started_ollama: bool) -> None:
+    """Give back the LLM memory run claimed, touching nothing it didn't start.
+
+    An Ollama run started is about to be stopped: unload the model first. A
+    pre-existing one (the presenter's, or a live demo's) keeps the model;
+    only run's indefinite pin is dropped, so the server's own keep-alive
+    applies again.
+    """
+    if started_ollama:
+        ollama.unload(base_url, model)
+    else:
+        ollama.unpin(base_url, model)
 
 
 def main() -> None:
@@ -237,11 +251,15 @@ def main() -> None:
         print(f"[run] error: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         code = 1
     finally:
+        # A second Ctrl-C (or SIGTERM) must not abort the cleanup half way
+        # and orphan child process groups.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         stop_pinning.set()
         started_ollama = any(c.name == "ollama" for c in sup.children)
-        if warmed.is_set() and not started_ollama:
+        if warmed.is_set():
             try:
-                ollama.unload(OLLAMA_URL, model)
+                release_llm(OLLAMA_URL, model, started_ollama)
             except Exception:
                 pass
         sup.stop_all()

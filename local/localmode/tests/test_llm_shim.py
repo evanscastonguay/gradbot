@@ -63,6 +63,24 @@ def test_held_text_is_flushed_before_a_tool_call():
     assert json.loads(out[1][6:])["choices"][0]["delta"]["tool_calls"] == call
 
 
+def test_held_text_is_flushed_at_done_without_a_finish_chunk():
+    out = run([sse("Paris", role="assistant"), sse(" is"), b"data: [DONE]\n"])
+    flushed = b"".join(out[2:]).split(b"\n")
+    assert "".join(c or "" for c in contents(out[:2])) == "Paris "
+    assert contents([flushed[0]]) == ["is"]
+    assert flushed[-2:] == [b"data: [DONE]", b""]
+
+
+def test_held_text_is_flushed_at_end_of_stream():
+    r = Rechunker()
+    out = [r.feed(line) for line in [sse("Paris"), sse(" is")]]
+    tail = r.finish()
+    assert "".join(c or "" for c in contents(out + tail.splitlines(True))) == (
+        "Paris is"
+    )
+    assert Rechunker().finish() == b""
+
+
 def test_non_stream_lines_pass_through_unchanged():
     lines = [b": keep-alive\n", b"\n", b'{"object": "list"}\n']
     assert run(lines) == lines
