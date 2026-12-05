@@ -1,0 +1,30 @@
+[project]
+name = "localmode"
+version = "0.1.0"
+description = "Local Mode operator commands (setup, run) for the gradbot demos"
+requires-python = ">=3.12"
+dependencies = []  # stdlib only: runs before anything else is installed
+
+[project.scripts]
+localmode-setup = "localmode.setup:main"
+localmode-run = "localmode.run:main"
+
+[build-system]
+requires = ["uv_build>=0.10.7,<0.11.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.ruff.lint.isort]
+force-single-line = true
+known-first-party = ["localmode"]

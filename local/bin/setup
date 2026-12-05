@@ -1,0 +1,11 @@
+#!/bin/sh
+# Local Mode setup (run once, online). Idempotent: safe to re-run.
+# Logic lives in local/localmode (stdlib-only Python); this is the entry point.
+set -eu
+LOCAL_DIR=$(cd "$(dirname "$0")/.." && pwd)
+if ! command -v uv >/dev/null 2>&1; then
+    echo "[setup] uv not found: install it with 'brew install uv' (https://docs.astral.sh/uv/)" >&2
+    exit 1
+fi
+PYTHONPATH="$LOCAL_DIR/localmode/src" exec uv run --quiet --no-project --python 3.12 \
+    python -m localmode.setup "$@"

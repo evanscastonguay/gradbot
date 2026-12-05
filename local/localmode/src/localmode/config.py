@@ -1,0 +1,53 @@
+"""Local Mode constants and the environment every started process gets."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+
+LOCAL = Path(__file__).resolve().parents[3]  # <repo>/local
+REPO = LOCAL.parent
+DEMOS_DIR = REPO / "demos"
+GRADIUM_DIR = LOCAL / "gradium_local"
+LOGS_DIR = LOCAL / "logs"
+CARGO_TARGET_DIR = LOCAL / ".cache" / "cargo-target"
+
+HOST = "127.0.0.1"
+OLLAMA_PORT = 11434
+GRADIUM_PORT = 8765
+LAUNCHER_PORT = 8000
+
+OLLAMA_URL = f"http://{HOST}:{OLLAMA_PORT}"
+GRADIUM_URL = f"http://{HOST}:{GRADIUM_PORT}"
+LAUNCHER_URL = f"http://{HOST}:{LAUNCHER_PORT}"
+
+DEFAULT_LLM = "qwen2.5:7b"
+FALLBACK_LLM = "qwen3:8b"
+DEMOS = ("simple_chat", "fantasy_shop")
+
+# Interpreters and entry points created by setup.
+GRADIUM_PY = GRADIUM_DIR / ".venv" / "bin" / "python"
+GRADIUM_CLI = GRADIUM_DIR / ".venv" / "bin" / "gradium-local"
+DEMOS_PY = DEMOS_DIR / ".venv" / "bin" / "python"
+DEMOS_UVICORN = DEMOS_DIR / ".venv" / "bin" / "uvicorn"
+
+# Would send sessions to a remote gradbot_server instead of the local stack.
+_REMOTE_VARS = ("GRADBOT_URL", "GRADBOT_API_KEY")
+
+
+def local_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """`environ` plus Local Mode settings: Gradium -> Fake Gradium Server,
+    LLM -> Ollama (model overridable with LLM_MODEL), model hubs offline,
+    launcher allowlist."""
+    env = {k: v for k, v in environ.items() if k not in _REMOTE_VARS}
+    env.update(
+        GRADIUM_BASE_URL=f"{GRADIUM_URL}/api",
+        GRADIUM_API_KEY="local-dummy",
+        LLM_BASE_URL=f"{OLLAMA_URL}/v1",
+        LLM_API_KEY="ollama",
+        LLM_MODEL=environ.get("LLM_MODEL") or DEFAULT_LLM,
+        GRADBOT_DEMOS=",".join(DEMOS),
+        HF_HUB_OFFLINE="1",
+        TRANSFORMERS_OFFLINE="1",
+    )
+    return env

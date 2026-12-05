@@ -58,22 +58,36 @@ class Backends:
             self.tts.warmup()
 
 
-def _instantiate(registry: dict[str, str], name: str, kind: str):
+def _backend_class(registry: dict[str, str], name: str, kind: str):
     try:
         target = registry[name]
     except KeyError:
         known = ", ".join(sorted(registry))
         raise ValueError(f"unknown {kind} backend {name!r} (known: {known})")
     module_name, cls_name = target.split(":")
-    cls = getattr(importlib.import_module(module_name), cls_name)
-    return cls()
+    return getattr(importlib.import_module(module_name), cls_name)
 
 
-def load_backends(selection: dict[str, str] | None = None) -> Backends:
+def _selected(selection: dict[str, str] | None) -> tuple[str, str]:
     selection = selection or {}
     stt_name = selection.get("stt") or os.environ.get("GRADIUM_LOCAL_STT", DEFAULT_STT)
     tts_name = selection.get("tts") or os.environ.get("GRADIUM_LOCAL_TTS", DEFAULT_TTS)
+    return stt_name, tts_name
+
+
+def load_backends(selection: dict[str, str] | None = None) -> Backends:
+    stt_name, tts_name = _selected(selection)
     return Backends(
-        stt=_instantiate(STT_BACKENDS, stt_name, "STT"),
-        tts=_instantiate(TTS_BACKENDS, tts_name, "TTS"),
+        stt=_backend_class(STT_BACKENDS, stt_name, "STT")(),
+        tts=_backend_class(TTS_BACKENDS, tts_name, "TTS")(),
     )
+
+
+def missing_offline(selection: dict[str, str] | None = None) -> list[str]:
+    """What the selected backends would have to download to load (empty
+    when everything is cached). Loads no model and never hits the network."""
+    stt_name, tts_name = _selected(selection)
+    return [
+        *_backend_class(STT_BACKENDS, stt_name, "STT").missing_offline(),
+        *_backend_class(TTS_BACKENDS, tts_name, "TTS").missing_offline(),
+    ]
