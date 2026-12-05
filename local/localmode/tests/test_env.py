@@ -7,7 +7,8 @@ def test_points_gradbot_at_local_services():
     env = local_env({"PATH": "/usr/bin"})
     assert env["GRADIUM_BASE_URL"] == "http://127.0.0.1:8765/api"
     assert env["GRADIUM_API_KEY"] == "local-dummy"
-    assert env["LLM_BASE_URL"] == "http://127.0.0.1:11434/v1"
+    # gradbot talks to Ollama through the LLM shim (word-sized chunks).
+    assert env["LLM_BASE_URL"] == "http://127.0.0.1:11435/v1"
     assert env["LLM_API_KEY"] == "ollama"
     assert env["LLM_MODEL"] == "qwen2.5:7b"
     assert env["GRADBOT_DEMOS"] == "simple_chat,fantasy_shop"
@@ -22,6 +23,15 @@ def test_model_hubs_are_offline():
 
 def test_llm_model_can_be_overridden():
     assert local_env({"LLM_MODEL": "qwen3:8b"})["LLM_MODEL"] == "qwen3:8b"
+
+
+def test_qwen3_runs_with_thinking_disabled():
+    import json
+
+    # gradbot's config merges LLM__EXTRA_CONFIG into every chat request.
+    env = local_env({"LLM_MODEL": "qwen3:8b"})
+    assert json.loads(env["LLM__EXTRA_CONFIG"]) == {"think": False}
+    assert "LLM__EXTRA_CONFIG" not in local_env({"LLM_MODEL": "qwen2.5:7b"})
 
 
 def test_real_gradium_settings_are_replaced():
@@ -45,3 +55,32 @@ def test_does_not_mutate_input():
     src = {"LLM_MODEL": "x"}
     local_env(src)
     assert src == {"LLM_MODEL": "x"}
+
+
+def test_ports_can_be_moved_so_a_second_stack_can_run():
+    import subprocess
+    import sys
+
+    code = (
+        "from localmode import config as c; "
+        "e = c.local_env({}); "
+        "print(c.GRADIUM_PORT, c.LAUNCHER_PORT, "
+        "e['GRADIUM_BASE_URL'], e['LLM_BASE_URL'])"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={
+            "LOCAL_GRADIUM_PORT": "18765",
+            "LOCAL_LAUNCHER_PORT": "18000",
+            "LOCAL_LLM_SHIM_PORT": "11436",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert out == [
+        "18765",
+        "18000",
+        "http://127.0.0.1:18765/api",
+        "http://127.0.0.1:11436/v1",
+    ]

@@ -94,3 +94,15 @@ async def test_empty_request_ends_cleanly(server):
         await ws.send(json.dumps({"type": "end_of_stream"}))
         msgs = await recv_until(ws, "end_of_stream")
     assert [m["type"] for m in msgs] == ["end_of_stream"]
+
+
+async def test_trailing_dashes_are_not_echoed_as_spoken_text(server):
+    # gradbot's system prompt reads a reply ending in "—" as "you were
+    # interrupted". qwen2.5 sometimes ends its own replies with " —"; echoed
+    # back, the next turn starts with a bogus interruption marker and the
+    # model answers "sorry, there's some noise on my end". Dashes are not
+    # spoken, so they are not reported as spoken words.
+    async with connect(server.ws("speech/tts")) as ws:
+        msgs = await synthesize(ws, "Ready for the year 2347— to begin? —")
+    words = [m["text"] for m in msgs if m["type"] == "text"]
+    assert words == ["Ready", "for", "the", "year", "2347", "to", "begin?"]
