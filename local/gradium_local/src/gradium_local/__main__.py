@@ -12,8 +12,10 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import signal
 import sys
 import time
+import traceback
 
 import uvicorn
 
@@ -75,32 +77,83 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="only report whether the selected backends' models are cached "
         "locally (no model is loaded, no port opened); exit 1 if not",
     )
+    p.add_argument(
+        "--download",
+        action="store_true",
+        help="load the selected backends once, fetching missing weights from "
+        "the Hugging Face hub (setup), then exit; no port opened",
+    )
     p.add_argument("--log-level", default="info")
     return p.parse_args(argv)
 
 
+def _exit_now(code: int) -> None:
+    """Flush and leave without running C++ static destructors.
+
+    With Kyutai STT (sentencepiece) and Kokoro (spaCy) in one process,
+    sentencepiece's absl flag destructors write into a read-only page at
+    interpreter exit and the process dies with SIGBUS (exit 138, macOS crash
+    report). Reproduced with `import sentencepiece, spacy; spacy.blank("en")`
+    on sentencepiece 0.2.0 and 0.2.1. Nothing needs those destructors.
+    """
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:
+            pass
+    os._exit(code)
+
+
 def main(argv: list[str] | None = None) -> None:
+    try:
+        code = _main(argv)
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            print(e.code, file=sys.stderr)
+            code = 1
+        else:
+            code = e.code or 0
+    except KeyboardInterrupt:
+        code = 130
+    except BaseException:
+        traceback.print_exc()
+        code = 1
+    _exit_now(code)
+
+
+def _main(argv: list[str] | None) -> int:
     args = parse_args(argv)
     if args.check:
         missing = missing_offline({"stt": args.stt, "tts": args.tts})
         for item in missing:
             print(f"missing: {item}")
         if missing:
-            sys.exit(1)
+            return 1
         print("ok: all speech models are cached")
-        return
+        return 0
     logging.basicConfig(
         level=args.log_level.upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    if args.download:
+        os.environ["GRADIUM_LOCAL_STT_ALLOW_DOWNLOAD"] = "1"
     t0 = time.monotonic()
     try:
         backends = load_backends({"stt": args.stt, "tts": args.tts})
     except BackendLoadError as e:
-        sys.exit(f"gradium-local: {e}")
+        print(f"gradium-local: {e}", file=sys.stderr)
+        return 1
     log.info("loaded stt=%s tts=%s", backends.stt.name, backends.tts.name)
+    if args.download:
+        print("ok: speech models downloaded and cached", flush=True)
+        return 0
     backends.warmup()
     log.info("warm-up done in %.1fs", time.monotonic() - t0)
+    # uvicorn shuts down gracefully on SIGINT/SIGTERM, restores the previous
+    # handlers and re-raises the signal: make that a clean exit.
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: _exit_now(0))
     uvicorn.run(
         create_app(
             backends,

@@ -30,7 +30,6 @@ from .config import DEMOS_PY
 from .config import FALLBACK_LLM
 from .config import GRADIUM_CLI
 from .config import GRADIUM_DIR
-from .config import GRADIUM_PY
 from .config import HOST
 from .config import LOCAL
 from .config import LOGS_DIR
@@ -42,11 +41,6 @@ from .disk import tree_size
 from .procs import Supervisor
 
 HF_REPOS = ("kyutai/stt-1b-en_fr-candle", "hexgrad/Kokoro-82M")
-DOWNLOAD_SPEECH = """
-from gradium_local.backends import load_backends
-load_backends({"stt": "kyutai", "tts": "kokoro"})
-print("speech backends loaded")
-"""
 
 
 def step(msg: str) -> None:
@@ -154,8 +148,9 @@ def main() -> None:
                 for k, v in os.environ.items()
                 if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
             }
-            env["GRADIUM_LOCAL_STT_ALLOW_DOWNLOAD"] = "1"
-            sh([GRADIUM_PY, "-c", DOWNLOAD_SPEECH], env=env)
+            # Loads both backends once, fetching what is missing; exits via
+            # os._exit (sentencepiece + spaCy crash at normal interpreter exit).
+            sh([GRADIUM_CLI, "--download"], env=env)
         sh(
             [GRADIUM_CLI, "--check"],
             env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"},

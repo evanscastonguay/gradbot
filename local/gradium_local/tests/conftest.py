@@ -6,7 +6,9 @@ same way gradbot's Rust Gradium client does.
 
 import base64
 import json
+import os
 import socket
+import sys
 import threading
 import time
 
@@ -21,6 +23,21 @@ from gradium_local.server import create_app
 STT_RATE = 24_000
 TTS_RATE = 48_000
 STT_FRAME = 1920  # 80 ms at 24 kHz, what gradbot sends
+
+
+def pytest_sessionfinish(session, exitstatus):
+    session.config._gradium_exitstatus = int(exitstatus)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_unconfigure(config):
+    """Slow tests may load Kyutai STT (sentencepiece) and Kokoro (spaCy) in
+    this process; their C++ static destructors crash the interpreter at exit
+    (SIGBUS, see gradium_local.__main__._exit_now). Skip them."""
+    if "sentencepiece" in sys.modules and "spacy" in sys.modules:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(getattr(config, "_gradium_exitstatus", 0))
 
 
 def free_port() -> int:
