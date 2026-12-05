@@ -88,6 +88,8 @@ def local_env(environ: Mapping[str, str]) -> dict[str, str]:
     )
     if env["LLM_MODEL"].startswith("qwen3"):
         # Thinking costs seconds per turn; gradbot's config merges
-        # LLM__EXTRA_CONFIG into every chat request (Ollama: "think").
-        env["LLM__EXTRA_CONFIG"] = '{"think": false}'
+        # LLM__EXTRA_CONFIG into every chat request. Ollama's /v1 endpoint
+        # ignores its native "think" flag (the reply then arrives as
+        # `reasoning`, gradbot gets empty content); "reasoning_effort" works.
+        env["LLM__EXTRA_CONFIG"] = '{"reasoning_effort": "none"}'
     return env

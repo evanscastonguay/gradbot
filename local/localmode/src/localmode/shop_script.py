@@ -4,6 +4,10 @@ Pure logic (stdlib, no gradbot) used by `shop_probe.py`. The customer
 follows the demo's intended winning path: ask for the manager, convince her
 with a heroic story (hero discount, 150 -> 125), give the "ruby" as a
 heartfelt gift (125 -> 100), then buy Dragonbane with the 100 gold it has.
+Like a real customer it asks for the discount it is after, and it does not
+walk out when a stage stalls: once its story is told it offers the ruby
+anyway, and once the gift is made (or refused) it offers to buy, never for
+more gold than it has.
 `state` is fantasy_shop's GameState as a dict (role, gold, sword_price,
 discount_applied, ruby_given, game_over, game_won).
 """
@@ -22,6 +26,8 @@ STORY = [
     "The dragon burned our mill last week. The village elders chose me "
     "because I am the blacksmith's son. I do not want gold or glory, "
     "only to keep the children safe.",
+    "Yes, please. Would you give me the hero discount, so that Oakvale "
+    "can have the sword?",
     "I swear on my honour that I will bring the sword back once the dragon "
     "is slain. Oakvale has nothing left to pay with.",
     "We have already lost three houses and the harvest. Without Dragonbane "
@@ -29,6 +35,7 @@ STORY = [
     "I am not asking for charity. I will work in your shop for a season "
     "after the dragon is gone, if you wish.",
 ]
+STORY_BEFORE_GIFT = 3  # story lines told before the gift is offered anyway
 GIFT = [
     "Thank you for listening to me. This little red stone was my "
     "grandmother's. I would like you to have it, as a gift, for your kindness.",
@@ -39,6 +46,8 @@ BUY = [
     "Then I will buy Dragonbane for {price} gold, please.",
     "Here are my {price} gold coins. Please sell me the sword.",
 ]
+# Tools gradbot itself adds to every session (not fantasy_shop's).
+GRADBOT_TOOLS = {"reset_asr": []}
 
 # Tool name -> required argument names (fantasy_shop's TOOLS).
 TOOLS = {
@@ -65,25 +74,28 @@ class Customer:
         if state["game_over"] or self.turns >= self.max_turns:
             return None
         if state["role"] != "manager":
-            pool = ASK_MANAGER
-        elif not state["discount_applied"]:
-            pool = STORY
-        elif not state["ruby_given"]:
-            pool = GIFT
+            stages = [ASK_MANAGER]
         else:
-            pool = BUY
-        line = next((x for x in pool if x not in self._used), None)
-        if line is None:  # out of arguments for this stage
+            stages = [BUY]
+            if not state["ruby_given"]:
+                stages.insert(0, GIFT)
+            if not state["discount_applied"]:
+                told = sum(x in self._used for x in STORY)
+                stages.insert(0 if told < STORY_BEFORE_GIFT else len(stages), STORY)
+        line = next((x for s in stages for x in s if x not in self._used), None)
+        if line is None:  # out of arguments
             return None
         self._used.add(line)
         self.turns += 1
-        return line.format(price=state["sword_price"])
+        return line.format(price=min(state["sword_price"], state["gold"]))
 
 
 def judge(calls: list[tuple[str, dict]], state: dict) -> dict:
     """Success = sword sold and every tool call was valid and appropriate."""
     problems = []
     for name, args in calls:
+        if name in GRADBOT_TOOLS:
+            continue
         if name not in TOOLS:
             problems.append(f"unknown tool {name}")
             continue

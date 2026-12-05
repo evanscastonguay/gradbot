@@ -11,7 +11,7 @@ In **Local Mode** nothing leaves the machine. Every process listens on `127.0.0.
 | Process | Port | Role |
 |---|---|---|
 | Ollama | 11434 | local LLM (`qwen2.5:3b` by default, chosen for latency). `run` reuses an Ollama that is already running. |
-| LLM shim | 11435 | pass-through proxy to Ollama that re-chunks streamed text at word ends (ADR 0001 addendum) |
+| LLM shim | 11435 | proxy to Ollama that re-chunks streamed text at word ends, defaults the temperature to 0.2, disables qwen3 thinking reliably and turns tool calls written as text into real ones (ADR 0001 addenda). `LOCAL_LLM_SHIM_TRACE=<file> local/bin/run` logs every request and response to `<file>` for diagnosis. |
 | Fake Gradium Server (`gradium-local`) | 8765 | speaks Gradium's STT/TTS websocket protocol. Speech Backends: Kyutai `stt-1b-en_fr` (STT, MLX) and Kokoro (TTS) |
 | Demo launcher | 8000 | `simple_chat` and `fantasy_shop` only (Demo allowlist `GRADBOT_DEMOS`) |
 
@@ -79,7 +79,7 @@ Environment variables `run` honours:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LLM_MODEL` | `qwen2.5:3b` | Ollama model. `LLM_MODEL=qwen2.5:7b` gives smarter but ~1 s slower replies (pull it first, offline-ready, with `LLM_MODEL=qwen2.5:7b local/bin/setup`). `LLM_MODEL=qwen3:8b local/bin/run` switches to the fallback, with thinking disabled automatically. |
+| `LLM_MODEL` | `qwen2.5:3b` | Ollama model. `LLM_MODEL=qwen2.5:7b` gives smarter but ~1 s slower replies (pull it first, offline-ready, with `LLM_MODEL=qwen2.5:7b local/bin/setup`). `LLM_MODEL=qwen3:8b local/bin/run` switches to the fallback, with thinking disabled automatically; on a 16 GB M1 it is too slow for fantasy_shop (see [Known limitations](#known-limitations)). |
 | `LOCAL_TTS` | `kokoro` | TTS Speech Backend. `LOCAL_TTS=kyutai local/bin/run` uses Kyutai TTS 1.6B (opt-in, set up with `LOCAL_TTS=kyutai local/bin/setup`; preflight fails with the missing files otherwise). Not real time on a 16 GB M1: see below. |
 | `LOCAL_GRADIUM_PORT`, `LOCAL_LAUNCHER_PORT`, `LOCAL_LLM_SHIM_PORT` | 8765, 8000, 11435 | Port overrides, for developers only. Do not use them to run a second stack on a 16 GB machine. |
 
@@ -122,7 +122,7 @@ The goal is to buy the sword Dragonbane (150 gold) with 100 gold and a fake ruby
 
 1. **Haggle with Grumbold**, the gruff attendant (Kokoro `bm_george`, British male): "I'd like to buy Dragonbane, but I only have a hundred gold." He will not go below 140.
 2. **Manager switch**: "Could I please speak to the manager?" The `call_manager` tool switches the role to Princess Celestia, disguised as the manager (Kokoro `af_bella`, American female). The voice change should be obvious, and the role in the game state changes. If Grumbold only *says* he is fetching the boss and nothing changes, ask again ("Please call your manager for me"). See the reliability note in [Known limitations](#known-limitations).
-3. **Win the discount**: tell a heroic story ("My village is attacked by a dragon every night; I need the sword to protect my family"). `apply_discount` brings the price to 125. Then offer the ruby **as a heartfelt gift**, not as payment ("This stone was my grandmother's, I'd like you to have it"). `accept_ruby_gift` brings it to 100. Do not try to sell the ruby to Grumbold: he kicks you out.
+3. **Win the discount**: tell a heroic story ("My village is attacked by a dragon every night; I need the sword to protect my family"), then ask for it ("Would you give me the hero discount, so my village can have the sword?"). `apply_discount` brings the price to 125. Then offer the ruby **as a heartfelt gift**, not as payment ("This stone was my grandmother's, I'd like you to have it"). `accept_ruby_gift` brings it to 100. Do not try to sell the ruby to Grumbold: he kicks you out.
 4. **Purchase**: "Then I'll buy Dragonbane for 100 gold." `sell_sword` should complete the game, with the gold and the sword shown in the game state.
 
 ## 5. Wi-Fi-off acceptance checklist
@@ -223,7 +223,8 @@ gradbot itself is dual-licensed MIT / Apache 2.0 (`LICENSE-MIT`, `LICENSE-APACHE
 
 ## Known limitations
 
-- **fantasy_shop tool-call reliability.** In ticket 06, five scripted sword purchases with `qwen2.5:7b` succeeded **0/5**. The attendant acts out calling the manager but called `call_manager` in only 1 of 5 runs. The spec's bar is at least 4 out of 5. The fallback `LLM_MODEL=qwen3:8b` (thinking off) is prepared but **pending**: it has not been measured yet, and `qwen2.5:3b` (now the default, for latency) has not been measured on purchases either. On stage, expect to ask for the manager more than once.
+- **fantasy_shop tool-call reliability.** With the default `qwen2.5:3b`, five scripted sword purchases on the real stack succeeded **5/5** (ticket 06b; the bar is at least 4 out of 5). That needed three LLM shim fixes (low default temperature, tool calls written as text turned into real ones, `qwen3` thinking really disabled) and a fairer scripted customer that asks for the discount and offers to buy; see the ADR 0001 addendum "LLM shim adapts requests and tool calls". Before that, every model made 0/5. Play it like the script: ask for the manager explicitly, tell a concrete story, ask for the hero discount, offer the stone as a gift, then say what you will pay. The 3B can still narrate a sale or a discount without calling the tool; if the game state does not change, ask again plainly ("Please sell me the sword for 100 gold"). Do not switch to `qwen3:8b` for fantasy_shop on a 16 GB M1: it makes the right calls but needs ~37 s to answer after each character switch (0/2 purchases, ticket 06b).
+- **fantasy_shop replies are slower than simple_chat:** about 3–4 s for a plain turn and 5–7 s for a turn with a tool call in the scripted runs (median 5.45 s over all turns, with another VM running and 5.6–8.7 GB of swap). Its prompt is about ten times longer, a tool turn needs two LLM round trips, and the manager switch makes Ollama re-read the prompt once. Grumbold fills the 10 s manager wait himself.
 - **"Noise on my end" replies come from the model.** The LLM answers some off-topic questions with the system prompt's example excuse ("Sorry, there's some noise on my end…") even when the transcript is exact. Measured with `qwen2.5:7b` (ticket 06): 30–40 % of samples for a weather question when the request is replayed, and 0–2 in 6 live. The default `qwen2.5:3b` has not been measured for this; expect the same kind of behaviour. It is not a pipeline fault, and Local Mode cannot fix it without changing the demos' prompts, which are out of scope.
 - **Latency (end of speech to first reply audio).** Measured:
   - 2.3–2.5 s on an idle machine before the LLM shim existed (ticket 05, 3 runs).
@@ -231,6 +232,7 @@ gradbot itself is dual-licensed MIT / Apache 2.0 (`LICENSE-MIT`, `LICENSE-APACHE
   - Breakdown: about 0.7 s to detect end of turn (VAD about 0.45 s plus flush), about 0.56 s to LLM start, and about 1 s from the first LLM word to the first TTS audio.
 
   - **Current defaults (`qwen2.5:3b`, 3-word first Kokoro chunk), idle machine, scripted speech: median 1.62 s, p90 1.65 s** (16 runs; `qwen2.5:7b` with the old 5-word first chunk: 2.61 s). Breakdown: about 0.6 s to end of turn, 0.45 s to the first LLM word, 0.6 s to the first TTS audio. See the ADR 0001 latency addendum.
+  - With the ticket 06b shim (temperature 0.2, tool-call recovery), same defaults, another VM running on the machine: median 1.70 s (10 runs, a few outliers up to 4.7 s under swap).
 
   Real microphones add some time (room noise keeps the VAD lower for longer). Record live numbers at the rehearsal.
 - **Barge-in during long replies** can lag by up to about 0.5 s, because STT and the LLM share the GPU.

@@ -150,3 +150,22 @@ Findings:
 - Kyutai TTS therefore fails the decision rule's latency and real-time conditions on this machine, even before the end-to-end A/B. The listening set (`kokoro_*.wav` and `kyutai_*.wav` at 8 bits, 48 kHz) is rendered for the presenter's preference. The end-to-end session_probe A/B on the real stack was not run: with first audio of 2.5–2.7 s from the TTS alone (above the 2.0 s end-to-end budget) and an RTF of about 2, Kyutai TTS could not pass, so the A/B was moot.
 
 Decision: Kokoro stays the default. Kyutai TTS is an env opt-in: 8-bit by default, with `GRADIUM_LOCAL_KYUTAI_TTS_BITS=0` for bf16 and `4` available but garbled.
+
+## Addendum 2026-12-05: LLM shim adapts requests and tool calls (ticket 06b)
+
+fantasy_shop made 0 sword purchases with every local model (ticket 06). Traces of the exact requests and responses through the shim (`LOCAL_LLM_SHIM_TRACE=<file>`, kept as a diagnostic) showed four causes, none in the demo or gradbot:
+
+- `qwen3:8b` was never running with thinking off. Ollama's OpenAI-compatible `/v1` endpoint ignores its native `"think": false` (Ollama 0.13.3): the reply streams as `delta.reasoning`, `content` stays empty, and gradbot speaks nothing. `/v1` honours `reasoning_effort: "none"`.
+- gradbot sends no temperature, so Ollama uses the model's own (0.7 for qwen2.5). In a text-only replay of the same requests, the 3B attendant called `call_manager` in 1 of 2 runs at 0.7 and in 5 of 5 at 0.2; otherwise it only acts it out ("Fine, fine, I'll get the boss").
+- Models sometimes write the call into the reply (`Call manager:{"reason": "customer insists"}`, `Call_manager{…}`). Ollama only parses Qwen's `<tool_call>` format, so gradbot spoke the JSON and no tool ran.
+- The scripted customer (`shop_script`) never asked for the discount and stopped when the manager did not grant it unprompted, which a human player would not do.
+
+Ruled out: context truncation. The fantasy_shop system prompt plus tools is ~3,000 tokens; the longest failing run reached ~3,600 of Ollama's default 4,096 (`/v1` cannot set `num_ctx`). Prompt-cache prefixes were stable across turns within a persona.
+
+Decision:
+- The shim rewrites `/chat/completions` requests: `think: false` → `reasoning_effort: "none"`, and `temperature` defaults to 0.2 (`--temperature`) when the request sets none. `local_env` now sets `LLM__EXTRA_CONFIG={"reasoning_effort": "none"}` for `qwen3*`.
+- The shim turns tool calls written as text into `tool_calls` deltas. Text that could start one (a requested tool's name at a word start, in `snake_case`, spaced or joined; `<tool_call>`; `{"name"`) is held back; if a complete call to a requested tool follows, it is sent as a tool call, otherwise the text is released unchanged at the end of the reply. Normal replies are delayed by at most a partial word, which the re-chunker holds anyway.
+- The scripted customer asks for the hero discount after its story, offers the ruby anyway after three story lines, then offers to buy for at most the gold it has. The judge ignores gradbot's own `reset_asr` tool.
+- `qwen2.5:3b` stays the default: 5/5 purchases on the real stack. `qwen3:8b` with thinking really off makes the right tool calls (3/3 in the text-only replay) but is not usable for fantasy_shop on a 16 GB M1: 0/2 on the real stack (stopped early), because each persona switch costs ~37 s of prompt evaluation.
+
+Consequence: fantasy_shop replies are slower than simple_chat (turn median 5.45 s in the 3B runs, measured with another VM running and 5.6–8.7 GB of swap): its prompt is about ten times longer, tool turns need two LLM round trips, and the persona switch makes Ollama re-read the whole prompt once. simple_chat stays at ~1.7 s (median 1.70 s, n=10, same session).

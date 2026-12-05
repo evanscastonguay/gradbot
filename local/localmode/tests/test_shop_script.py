@@ -49,6 +49,37 @@ def test_customer_never_repeats_itself_and_gives_up_when_out_of_arguments():
     assert len(set(lines)) == len(lines)
 
 
+def test_customer_asks_for_the_discount_after_telling_its_story():
+    lines = unconvinced_manager_lines(Customer(max_turns=100))
+    story_end = next(i for i, x in enumerate(lines) if "grandmother" in x)
+    assert any("discount" in x.lower() for x in lines[:story_end])
+
+
+def test_unconvinced_manager_still_gets_the_gift_then_an_offer_of_all_the_gold():
+    # A real customer does not walk out when the story alone fails: it
+    # offers the ruby anyway, then offers what it has.
+    lines = unconvinced_manager_lines(Customer(max_turns=100))
+    gift = next(i for i, x in enumerate(lines) if "grandmother" in x)
+    offer = next(i for i, x in enumerate(lines) if "100 gold" in x)
+    assert gift < offer
+
+
+def test_customer_never_offers_more_gold_than_it_has():
+    customer = Customer(max_turns=100)
+    state = shop(role="manager", discount_applied=True, sword_price=125)
+    lines = []
+    while (line := customer.next_line(state)) is not None:
+        lines.append(line)
+    assert "125" not in " ".join(lines)
+    assert any("100 gold" in x for x in lines)
+
+
+def test_gradbot_reset_asr_tool_is_not_a_problem():
+    calls = [("reset_asr", {}), ("sell_sword", {"final_price": 100})]
+    verdict = judge(calls, shop(game_won=True, game_over=True, gold=0))
+    assert verdict == {"success": True, "problems": []}
+
+
 def test_customer_gives_up_after_max_turns():
     assert len(unconvinced_manager_lines(Customer(max_turns=2))) == 2
 

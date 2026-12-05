@@ -29,8 +29,10 @@ def test_qwen3_runs_with_thinking_disabled():
     import json
 
     # gradbot's config merges LLM__EXTRA_CONFIG into every chat request.
+    # Ollama's /v1 endpoint ignores its native "think" flag; it honours
+    # reasoning_effort "none" (measured, Ollama 0.13.3).
     env = local_env({"LLM_MODEL": "qwen3:8b"})
-    assert json.loads(env["LLM__EXTRA_CONFIG"]) == {"think": False}
+    assert json.loads(env["LLM__EXTRA_CONFIG"]) == {"reasoning_effort": "none"}
     assert "LLM__EXTRA_CONFIG" not in local_env({"LLM_MODEL": "qwen2.5:7b"})
 
 
