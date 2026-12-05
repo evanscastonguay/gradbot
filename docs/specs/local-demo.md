@@ -1,0 +1,195 @@
+# Spec: Fully offline local demo
+
+Status: ready-for-agent
+Related: ADR 0001 (local-only demo via a Fake Gradium Server), glossary in `CONTEXT.md`
+
+## Problem Statement
+
+I want to show gradbot to someone as a live voice conversation running on my laptop, with **nothing leaving the machine**. Today that is impossible: even with a local LLM (gradbot already accepts any OpenAI-compatible endpoint), speech-to-text and text-to-speech go to Gradium's cloud, so the demo needs an API key, a network connection, and sends audio off the machine. Setting up a local stack by hand would mean understanding gradbot's Rust internals, picking models that fit a 16 GB M1 alongside an LLM, and getting turn-taking and barge-in to still feel natural. I want a demo I can start with one command, that works with Wi-Fi off, and that convincingly shows gradbot's strengths: fast turns, interruption, and tool calling.
+
+## Solution
+
+A **Local Mode** for the existing demos, delivered on a `local-demo` branch without changing gradbot's Rust code:
+
+- A **Fake Gradium Server** runs on `127.0.0.1`, speaking the same websocket protocol gradbot's Gradium client already uses for streaming STT and TTS. gradbot is pointed at it purely through configuration (`GRADIUM_BASE_URL` plus a dummy API key).
+- Behind it, local **Speech Backends** do the work: Kyutai `stt-1b-en_fr` on MLX for streaming STT (its semantic VAD heads drive turn-taking), and Kokoro for TTS (Kyutai TTS 1.6B as an opt-in upgrade).
+- The LLM is `qwen2.5:7b` served by native Ollama through its OpenAI-compatible endpoint.
+- A `setup` command downloads everything once while online; a `run` command starts and **warms up** every process, then prints the demo URL. After setup, `run` works with Wi-Fi off.
+- The demos shown are `simple_chat` (basic conversation, barge-in) and `fantasy_shop` (multi-character, tool calls). Web-dependent demos are not mounted.
+- An operator runbook explains setup, the demo script, and the Wi-Fi-off checklist.
+
+## User Stories
+
+### Presenter: setup
+
+1. As a presenter, I want a single `setup` command, so that I don't have to know which models, packages, and binaries the demo needs.
+2. As a presenter, I want `setup` to download all model weights (LLM, STT, TTS, VAD fallbacks) in one go, so that nothing is fetched later during the demo.
+3. As a presenter, I want `setup` to be safe to re-run, so that a partial or interrupted setup can be completed without starting from scratch.
+4. As a presenter, I want `setup` to verify prerequisites (Apple Silicon, ≥16 GB RAM, Ollama, uv, Rust toolchain, free disk) and stop with a clear message if one is missing, so that I don't discover problems mid-install.
+5. As a presenter, I want `setup` to build the gradbot Python package from this checkout, so that the demo runs the exact code on the branch.
+6. As a presenter, I want `setup` to report the total disk space it used, so that I know what I installed.
+
+### Presenter: running the demo
+
+7. As a presenter, I want a single `run` command, so that I can start the demo in seconds before an audience.
+8. As a presenter, I want `run` to refuse to start if any model or dependency is not already cached locally, so that I find out before going offline rather than during the demo.
+9. As a presenter, I want `run` to work with Wi-Fi turned off, so that I can prove the demo is fully local.
+10. As a presenter, I want `run` to start Ollama only if it is not already running, so that it doesn't conflict with my existing Ollama setup.
+11. As a presenter, I want `run` to warm up the LLM, STT, and TTS before printing the URL, so that the first spoken turn is not a multi-second cold start.
+12. As a presenter, I want the LLM kept resident in memory for the session, so that later turns don't pay a reload penalty.
+13. As a presenter, I want `run` to print exactly which URLs to open (one per demo), so that I don't have to remember paths.
+14. As a presenter, I want every service bound to `127.0.0.1` only, so that nothing on the local network can reach the demo.
+15. As a presenter, I want Ctrl-C to stop everything `run` started, and nothing it didn't start, so that cleanup is clean and my own Ollama keeps running.
+16. As a presenter, I want logs from each process written to a local logs folder, so that I can diagnose a failed rehearsal afterwards.
+17. As a presenter, I want session recording disabled by default, so that nothing a demo participant says is persisted to disk.
+18. As a presenter, I want a clear error if a port is already taken, so that I can fix it rather than see a confusing failure.
+19. As a presenter, I want to choose the LLM model through an environment variable, so that I can switch to the fallback model without editing code.
+20. As a presenter, I want to switch the TTS engine from Kokoro to Kyutai TTS through an environment variable, so that I can try the higher-quality voice when memory allows.
+
+### Demo audience / conversation experience (`simple_chat`)
+
+21. As a demo participant, I want the assistant to speak first, so that the conversation starts naturally.
+22. As a demo participant, I want my speech transcribed while I'm still talking, so that the assistant can respond quickly once I stop.
+23. As a demo participant, I want the assistant to answer within about two seconds of me finishing a sentence, so that it feels like a conversation.
+24. As a demo participant, I want the assistant to notice when I've finished my turn without me pressing anything, so that the interaction is hands-free.
+25. As a demo participant, I want to interrupt the assistant by speaking, and have it stop promptly, so that barge-in is visibly demonstrated.
+26. As a demo participant, I want the assistant to remember only the words it actually spoke before I interrupted, so that its follow-up makes sense.
+27. As a demo participant, I want the assistant to gently re-engage if I go quiet, so that there's no dead air.
+28. As a demo participant, I want a pleasant, natural-sounding default voice, so that the demo is impressive.
+29. As a demo participant, I want the live transcript shown on screen, so that the audience can follow what was heard and said.
+30. As a presenter, I want the voice picker to be empty or hidden rather than broken, so that the UI doesn't show errors offline.
+
+### Demo audience / tool calling (`fantasy_shop`)
+
+31. As a demo participant, I want to haggle for a sword with the shop attendant, so that the demo shows a tool-using agent with game state.
+32. As a demo participant, I want the attendant and the manager to have clearly different voices, so that the multi-character switch is obvious.
+33. As a demo participant, I want the game state on screen to update when the assistant calls a tool, so that tool calling is visible.
+34. As a presenter, I want the local LLM to complete the sword purchase correctly at least 4 times out of 5, so that the tool-calling moment is reliable on stage.
+35. As a presenter, I want to fall back to a stronger local model if the default one fails that bar, so that reliability doesn't depend on luck.
+
+### Developer: Fake Gradium Server
+
+36. As a developer, I want the Fake Gradium Server to implement the subset of the Gradium STT and TTS websocket protocol that gradbot actually uses, so that no Rust changes are needed.
+37. As a developer, I want the server to accept the base URL with or without a trailing slash (including a doubled slash in the path), so that both Python and Rust configuration styles work.
+38. As a developer, I want the server to accept any API key, so that a dummy `GRADIUM_API_KEY` satisfies gradbot's startup check.
+39. As a developer, I want the STT endpoint to emit a `step` message roughly every 80 ms of received audio, including during silence, so that gradbot's flush and silence timers keep advancing.
+40. As a developer, I want each STT `step` to carry a monotonically increasing `total_duration_s` derived from audio consumed, so that gradbot's flush logic terminates.
+41. As a developer, I want each STT `step` to carry at least three VAD horizons whose third entry is a calibrated "inactivity" probability (high during silence, below 0.4 during speech), so that gradbot's end-of-turn, barge-in, and filler thresholds behave as designed.
+42. As a developer, I want STT `text` messages with word start times emitted incrementally while the user speaks, so that turn-taking and interruption detection work.
+43. As a developer, I want the TTS endpoint to start producing audio from partial text, so that first-audio latency stays low.
+44. As a developer, I want TTS audio delivered as 48 kHz mono PCM chunks with cumulative start/stop times, so that gradbot's playback pacing and turn-end detection work without resampling on its side.
+45. As a developer, I want per-word TTS `text` messages with start/stop times aligned to the audio, so that gradbot knows which words were actually spoken when interrupted.
+46. As a developer, I want the TTS stream to end with `end_of_stream` after the client's `end_of_stream`, so that turns always complete.
+47. As a developer, I want the server to send `ready` as its first message on every stream, so that the Gradium client's handshake succeeds.
+48. As a developer, I want protocol errors returned as Gradium `error` messages, so that gradbot surfaces them instead of hanging.
+49. As a developer, I want models loaded once at server start and shared across connections, so that per-turn TTS streams and STT reconnects are cheap.
+50. As a developer, I want inference serialized behind a lock while multiple sockets stay open, so that overlapping streams don't corrupt model state on a single-user demo.
+51. As a developer, I want the server to tolerate STT reconnects and reset per-stream time on each new stream, so that gradbot's reconnect logic works.
+52. As a developer, I want Gradium `voice_id`s mapped to local voices through one mapping table, with unknown IDs falling back to a default voice, so that demos work unchanged and voices are easy to retune.
+53. As a developer, I want the STT backend and TTS backend selectable independently behind a small backend interface, so that the Silero+Whisper fallback and Kyutai TTS upgrade can be swapped in without touching protocol code.
+54. As a developer, I want a health endpoint on the Fake Gradium Server, so that `run` can wait until it is ready.
+55. As a developer, I want a warm-up routine per backend, so that `run` can pre-load and pre-compile models.
+
+### Developer: demos and launcher
+
+56. As a developer, I want the combined demo launcher to accept an allowlist of demos to mount, so that web-dependent demos are not loaded in Local Mode.
+57. As a developer, I want the launcher's default behavior (mount everything) unchanged when no allowlist is set, so that the change is upstream-friendly.
+58. As a developer, I want no changes to gradbot's Rust code or to the demos' Python logic, so that rebasing on upstream stays painless.
+
+### Maintainer: verification and docs
+
+59. As a maintainer, I want automated protocol tests against the Fake Gradium Server, so that protocol regressions are caught quickly.
+60. As a maintainer, I want one end-to-end test that drives the real gradbot engine against the Fake Gradium Server with a stub LLM, so that I know the fake really satisfies gradbot's Rust client.
+61. As a maintainer, I want a manual Wi-Fi-off checklist in the runbook, so that a rehearsal verifies the real acceptance bar.
+62. As a maintainer, I want an ADR recording why a Fake Gradium Server was chosen over a pluggable Rust backend, and why Kokoro is the default TTS, so that future contributors understand the trade-offs.
+63. As a maintainer, I want a glossary of the Local Mode vocabulary, so that docs, code, and conversations use the same terms.
+64. As a maintainer, I want model licences and attributions documented, so that the demo can be shown publicly in good conscience.
+65. As a presenter, I want the runbook to recommend headphones and Chrome, and to document speaker/Safari behavior, so that I avoid known pitfalls on stage.
+
+## Implementation Decisions
+
+**Architecture**
+- Local Mode replaces Gradium cloud by impersonation, not by abstraction: a Fake Gradium Server speaks Gradium's websocket protocol; gradbot is redirected to it purely by configuration (`GRADIUM_BASE_URL=http://127.0.0.1:8765/api`, dummy `GRADIUM_API_KEY`). The Gradium client switches to `ws://` for non-https base URLs, so no TLS is needed. No changes to gradbot's Rust crates or Python bindings.
+- The Fake Gradium Server is a standalone Python project (own uv environment, pinned dependencies, Python 3.12) living in a new top-level local-mode folder, separate from the demos' environment so MLX/torch dependencies don't leak into gradbot.
+- Processes: native Ollama (`:11434`), Fake Gradium Server (`:8765`), combined demo launcher (`:8000`). All bound to `127.0.0.1`.
+
+**Fake Gradium Server — protocol contract (the subset gradbot uses)**
+- Transport: one websocket per stream; endpoints `speech/asr` and `speech/tts` under the base path; JSON text frames only (binary frames are a hard error in the client); audio base64-encoded inside JSON; auth headers accepted and ignored; tolerate a doubled slash in the path.
+- STT stream:
+  - Client → server: `setup` (model name, `input_format: "pcm"`, `json_config` with `language`), `audio` (base64 s16le mono **24 kHz**), `end_of_stream`. `flush` is accepted but gradbot does not use it.
+  - Server → client: `ready` first; then `step` every ~80 ms of audio consumed — including silence — with monotonic `total_duration_s` and a `vad` array of ≥3 `{horizon_s, inactivity_prob}` entries; `text` with `text` and `start_s` as words are recognized; `end_text` optional; `end_of_stream` on close; `error` on failure.
+  - Calibration targets for `vad[2].inactivity_prob` (gradbot's thresholds): > 0.8 means end of turn and allows tool-wait fillers; < 0.4 while the bot speaks means barge-in; ≤ 0.5 can trigger STT restart. Kyutai's semantic VAD heads feed this directly; other horizons come from the other heads or duplicate entry 2.
+  - Per-stream time starts at 0 and resets on every new connection; no session cap.
+- TTS stream:
+  - Client → server: `setup` (model name, `voice_id` possibly null, `json_config` with `padding_bonus`/`rewrite_rules` — accepted and ignored), `text` chunks of roughly one word, `end_of_stream`.
+  - Server → client: `ready` first; `audio` chunks (base64 s16le mono **48 kHz**) with cumulative `start_s`/`stop_s`; per-word `text` with `start_s`/`stop_s` aligned to audio; `end_of_stream` after the client's end of stream.
+  - Text buffering: the default TTS synthesizes at sentence/clause boundaries (punctuation) or after a short idle; the Kyutai TTS upgrade streams word by word.
+  - Word timings: from the TTS engine's timestamps when available, otherwise distributed evenly across the chunk's audio duration.
+  - Resampling: Kokoro's 24 kHz output is resampled to 48 kHz before sending.
+- Health endpoint for readiness; warm-up hooks per backend.
+
+**Speech Backends**
+- Internal interface with two roles: a streaming STT backend (feed 24 kHz frames → yields word events and per-step inactivity probabilities) and a streaming TTS backend (feed text → yields 24/48 kHz audio chunks with word timings). Protocol handling never touches model code directly.
+- STT default: Kyutai `stt-1b-en_fr` on MLX, using its semantic VAD heads. Fallback (chosen only if the spike fails): Silero VAD for inactivity probability plus `mlx-whisper` on chunks for text.
+- TTS default: Kokoro (82M). Upgrade: Kyutai TTS 1.6B, selected by environment variable.
+- Models load once at startup; inference is serialized by a lock; multiple concurrent sockets are allowed.
+
+**Voice Mapping**
+- One table mapping Gradium `voice_id`s to local voices. Defaults: `simple_chat` default voice → `af_heart`; `fantasy_shop` attendant → `af_bella`; manager → `bm_george`; any unknown or null `voice_id` → `af_heart`. Voice IDs are taken from the demos' existing configuration, not changed in the demos.
+- The voice catalog (voice picker) is not emulated; gradbot already degrades to an empty list.
+
+**LLM**
+- Native Ollama via its OpenAI-compatible endpoint (`LLM_BASE_URL=http://127.0.0.1:11434/v1`, dummy key). Default `qwen2.5:7b`; fallback `qwen3:8b` with thinking disabled if the tool-call reliability bar (≥4/5 scripted sword purchases) is not met. Kept resident (`keep_alive` indefinite) during `run`.
+
+**Demo launcher**
+- The combined demo launcher gains an optional environment allowlist of demo names to mount (e.g. `simple_chat,fantasy_shop`). Unset means the current behavior (mount everything). This is the only change to existing upstream files besides docs.
+
+**Operator commands**
+- `setup`: prerequisite checks (Apple Silicon, ≥16 GB RAM, Ollama, uv, Rust, disk), pull LLMs, download STT/TTS/VAD weights into local caches, build gradbot from this checkout into the demos environment, create the Fake Gradium Server environment. Idempotent.
+- `run`: offline preflight (every model cached, ports free), set Local Mode environment (Gradium base URL/key, LLM base URL/model, offline flags for model hubs), start Ollama if needed, start the Fake Gradium Server and wait for health, start the launcher with the allowlist, warm up all three models, then print the demo URLs. Ctrl-C stops only the processes it started. Logs to a local logs folder; gradbot session logging off.
+
+**Delivery order (each milestone demoable)**
+1. Spike: Kyutai STT on MLX with VAD heads on this M1 with the 7B LLM loaded — time-boxed to ~half a day; pass = comfortably faster than real time and usable end-of-turn probabilities; otherwise adopt the fallback.
+2. `simple_chat` end to end, offline.
+3. `fantasy_shop`, including voice mapping and LLM reliability check.
+4. Tests, ADR, glossary, runbook.
+5. Optional: Kyutai TTS upgrade.
+
+## Testing Decisions
+
+**What makes a good test here:** tests exercise external behavior only — the websocket protocol the Fake Gradium Server exposes, and what gradbot observes through it. They must not assert on model internals, buffering strategy, or lock behavior. Model outputs are non-deterministic, so assertions are on shape and invariants (message order, monotonic times, sample rate/length consistency, presence of expected words with tolerant matching), not exact strings or timings.
+
+**Seams (agreed; no new seams in gradbot itself):**
+1. **Gradium wire protocol** — the highest seam. Python tests act as a websocket client against the Fake Gradium Server.
+   - STT: `ready` arrives first; feeding a WAV fixture of a short English utterance followed by silence yields `step` messages at ~80 ms cadence with monotonic `total_duration_s` and ≥3 VAD entries; `vad[2].inactivity_prob` is low during speech and rises above 0.8 in trailing silence; `text` messages contain the expected words; steps keep coming during pure silence; reconnects reset time.
+   - TTS: `ready` first; sending word-sized text chunks then `end_of_stream` yields audio whose decoded length matches `stop_s` at 48 kHz, cumulative non-overlapping audio times, word `text` timings within the audio span and in order, then `end_of_stream`; unknown/null `voice_id` still works; malformed messages produce `error`.
+   - Path handling: doubled slash and arbitrary API key accepted.
+   - For fast red-green cycles, the protocol tests can run against stub Speech Backends (deterministic fake audio/words) as well as the real ones; the real-backend variants are marked slow.
+2. **Real gradbot engine end to end** — one test drives the real gradbot Python API against the Fake Gradium Server with a stub OpenAI-compatible LLM (a tiny local HTTP server returning canned completions, including one tool call): feed the WAV fixture as user audio, assert a transcript event, a tool-call event, and received assistant audio. This proves the fake satisfies gradbot's Rust Gradium client.
+3. **Launcher allowlist** — a unit test that only allowlisted demos are mounted and that unset means all.
+4. **Manual acceptance** (runbook checklist): Wi-Fi off; `run`; in Chrome with headphones, `simple_chat` responds in ~2 s, barge-in stops the bot promptly, silence prompts re-engagement; `fantasy_shop` sword purchase succeeds with visible state change and distinct voices; repeat the purchase 5 times for the reliability bar.
+
+**Prior art:** gradbot's Python package has pytest + pytest-asyncio tests (config, routes, schemas, voices, websocket) using FastAPI's test client and plain fixtures; follow the same style. The Rust crate has mock STT/TTS/LLM clients used in unit tests — conceptually similar to the stub Speech Backends, but those are Rust-internal and not reused.
+
+## Out of Scope
+
+- Any change to gradbot's Rust crates, Python bindings, or the demos' agent logic and prompts.
+- A pluggable in-process STT/TTS backend inside gradbot (revisit only if the extra process/hop becomes a problem — see ADR 0001).
+- Languages other than English (Kyutai STT supports French, but French TTS/voices are not set up or tested).
+- Web-dependent demos (`hotel`, `paris_rental_agent`, `web_voice_search`) and the remaining demos (`business_bank`, `restaurant_ordering`, `npc_3d_game`, `interview_questions`, `lego_voice_assist`, `voice_design`).
+- Emulating Gradium's REST voice catalog or voice design/cloning endpoints.
+- The remote `gradbot_server`, the OpenAI-realtime server binary, and Twilio telephony.
+- Multi-user or concurrent-session performance; a single presenter session is the target.
+- Docker packaging (no Metal GPU access in containers on macOS).
+- Non-Apple-Silicon machines; other Apple Silicon Macs with ≥16 GB are "should work", untested.
+- Offline web fonts (simple_chat falls back to system fonts).
+
+## Further Notes
+
+- **Memory budget (16 GB M1):** `qwen2.5:7b` Q4 (~4.7 GB) + Kyutai STT 1B (~2 GB) + Kokoro (<0.5 GB) leaves headroom for Chrome and the OS. Kyutai TTS 1.6B adds ~3–4 GB and may push into swap — hence opt-in.
+- **Latency budget (target ~2 s from end of speech to first audio):** gradbot's silence flush (~0.5 s) + LLM time-to-first-token (~0.3–0.6 s warm) + TTS first chunk (~0.2–0.4 s for Kokoro at sentence granularity).
+- **Main risk:** the VAD calibration. If the inactivity probability is miscalibrated, turn-taking either cuts users off or feels sluggish, and barge-in may misfire. The spike must check this first.
+- **Echo:** browser echo cancellation is on by default in both demos, but laptop speakers can still trigger false barge-ins; headphones are the official setup.
+- **Git:** work lives on the `local-demo` branch. `origin` is upstream `gradium-ai/gradbot` and must not be pushed to; pushes go to the presenter's fork once it exists (remote `fork`).
+- **Licences:** Kyutai STT/TTS weights CC-BY 4.0, Kokoro Apache 2.0, Qwen 2.5 Apache 2.0 — attribute in the runbook.
+- Rebasing on new upstream gradbot releases should only ever conflict in the launcher allowlist; the Gradium protocol could drift in a future `gradium` crate version, which the protocol tests will catch (unknown message types are tolerated by the client).
