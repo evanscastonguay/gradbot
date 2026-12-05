@@ -1,0 +1,9 @@
+{
+  "text": "Hi there. Can you tell me what the weather will be like in Paris tomorrow?",
+  "sample_rate": 24000,
+  "format": "s16le mono",
+  "duration_s": 4.63725,
+  "speech_end_s": 3.13725,
+  "trailing_silence_s": 1.5,
+  "source": "macOS `say -v Samantha`, regenerate with local/spike/make_fixture.py"
+}

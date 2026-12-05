@@ -23,3 +23,25 @@ The Gradium client's base URL is configurable everywhere (`GRADIUM_BASE_URL`), a
 - The Fake Gradium Server is coupled to an undocumented protocol; protocol tests plus one end-to-end test against the real gradbot engine guard against drift in future `gradium` crate versions.
 - VAD calibration is the main quality risk and is checked first in the spike.
 - Revisit option (1) only if the extra process/hop becomes a real problem.
+
+## Addendum 2026-12-05: STT spike result (ticket 01): GO for Kyutai
+
+Measured with `local/spike/stt_kyutai.py` on the 16 GB M1. The input was `local/gradium_local/tests/fixtures/weather_question.wav` (3.1 s of speech, 1.5 s of silence, plus 1.0 s of zeros added like a flush). `qwen2.5:7b` was resident in Ollama (4.8 GB, 100% GPU). Numbers are from a quiet machine, two runs each.
+
+| Variant (LM weights / Mimi encoder) | RTF, LLM idle | step p95 | RTF while LLM is decoding | STT peak (MLX) |
+|---|---|---|---|---|
+| bf16 / rustymimi (CPU), stock | 0.85–0.87 | 79–82 ms | n/a (> 1) | 1.9 GiB |
+| bf16 / MLX Mimi | 0.68–0.69 | 59–64 ms | 1.6 | 2.4 GiB |
+| q8 / MLX Mimi | 0.48 | 43 ms | 0.93 | 2.2 GiB |
+| q8 / rustymimi pipelined on a thread | 0.41–0.42 | 36–39 ms | 2.0 (CPU contention) | 1.8 GiB |
+| **q4 / MLX Mimi (chosen)** | **0.41** | 36 ms | **0.77** | 1.8–1.9 GiB |
+
+- The VAD heads exist only in `kyutai/stt-1b-en_fr-candle`. The `-mlx` repo has no `extra_heads`. Load the candle repo with `Lm.load_pytorch_weights`. Quantization leaves the 4 VAD heads in bf16.
+- Every variant gave the same transcript: "Hi there, can you tell me what the weather will be like in Paris tomorrow?" That is one fixture, so it is not a WER study.
+- **VAD (head 2 = gradbot `vad[2]`):** the maximum during speech was 0.15–0.18, below 0.4 (pass). It rose above 0.8 0.46 s after the audio went silent (pass, target ≤ 1 s), then hovered at 0.82–0.93 until about 1.7 s of silence and reached 1.0 after that. Heads 0 and 1 also pass. Head 3 is too slow (1.3–1.7 s). The exploration notes saw about 1.2–1.5 s on another clip, so expect 0.5–1.5 s depending on how "finished" the sentence sounds.
+- **Start of every stream:** the first 4 steps (0.32 s) are 0.0 on all heads, which gradbot reads as speech and could treat as barge-in. On pure silence, head 2 only reaches 0.8 at step 6. The real backend must force `inactivity_prob = 1.0` for the first 8 steps (0.64 s) of each stream.
+- **Memory:** STT peaks at about 1.9 GiB with q4 (process RSS 1.5 GiB). Ollama `qwen2.5:7b` is 4.8 GB. The total is about 6.7 GB. Swap did not grow during the idle-LLM runs.
+- **Risk:** STT and the LLM share the GPU. While Ollama decodes, STT runs at about 0.8× real time and Ollama slows from 12.3 to 11 tok/s. Replies are short, so STT falls only a fraction of a second behind and catches up at RTF 0.4 afterwards. Barge-in detection during a long LLM generation may lag by up to about 0.5 s. Re-measure once TTS (Kokoro) is in the loop.
+- The Silero + `mlx-whisper` fallback was not measured, because Kyutai passed the bar.
+
+Decision: the STT Speech Backend is Kyutai `stt-1b-en_fr-candle`, quantized to 4 bits, with the MLX Mimi encoder. Keep `bits=8` as a config option if accuracy problems appear.

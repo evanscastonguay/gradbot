@@ -1,0 +1,19 @@
+[project]
+name = "stt-spike"
+version = "0.0.0"
+description = "Throwaway spike (ticket 01): Kyutai STT + semantic VAD on MLX"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "moshi_mlx>=0.2.9",
+    "numpy",
+    "huggingface_hub",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
