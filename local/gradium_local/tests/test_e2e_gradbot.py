@@ -7,6 +7,9 @@ interpreter. Interpreter: $GRADBOT_PYTHON, else `local/.venv-gradbot`. Build:
 
     uv venv -p 3.12 local/.venv-gradbot
     uv pip install --python local/.venv-gradbot/bin/python ./gradbot_py
+
+Backends default to stub (fast, deterministic); set `E2E_STT` / `E2E_TTS`
+to run the same turn through real ones, e.g. `E2E_TTS=kokoro`.
 """
 
 import json
@@ -54,15 +57,15 @@ def fake_gradium_cli():
             "--port",
             str(port),
             "--stt",
-            "stub",
+            os.environ.get("E2E_STT", "stub"),
             "--tts",
-            "stub",
+            os.environ.get("E2E_TTS", "stub"),
             "--log-level",
             "warning",
         ],
     )
     try:
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 120  # real backends load + warm up
         while True:
             try:
                 if httpx.get(f"http://127.0.0.1:{port}/health").status_code == 200:
