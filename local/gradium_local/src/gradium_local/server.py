@@ -2,6 +2,8 @@
 
 All protocol knowledge lives here; Speech Backends are reached only through
 `gradium_local.backends.base`. Every message is a JSON text frame.
+HTTP: `.../health`, and `.../voices/[uid]` (the voice catalog the Python
+`gradium` client's `voice_get` reads; served from the Voice Mapping table).
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from .backends import Backends
 from .backends.base import SttStep
+from .voices import catalog
 
 log = logging.getLogger("gradium_local")
 
@@ -393,6 +396,20 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
 # --------------------------------------------------------------------------
 
 
+_VOICES_PATH = re.compile(r"/voices(?:/([^/]+))?$")
+
+
+def _voices(uid: str | None) -> tuple[int, object]:
+    """Voice catalog (Voice Mapping table): list, or one voice by uid."""
+    voices = catalog()
+    if uid is None:
+        return 200, voices
+    found = next((v for v in voices if v["uid"] == uid), None)
+    if found is None:
+        return 404, {"detail": f"voice {uid} not found"}
+    return 200, found
+
+
 def _normalize(path: str) -> str:
     return re.sub(r"/+", "/", path).rstrip("/")
 
@@ -433,6 +450,8 @@ def create_app(
                         "tts": backends.tts.name,
                     },
                 )
+            elif (m := _VOICES_PATH.search(path)) is not None:
+                status, body = _voices(m.group(1))
             else:
                 status, body = 404, {"error": "not found"}
             await JSONResponse(body, status_code=status)(scope, receive, send)
