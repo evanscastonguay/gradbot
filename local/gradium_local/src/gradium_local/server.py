@@ -295,13 +295,16 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
             t0 = samples_sent / TTS_RATE
             dur = len(pcm) / TTS_RATE
             for w in chunk.words:
+                text = _spoken(w.text)
+                if not text:
+                    continue
                 start = t0 + min(max(w.start_s, 0.0), dur)
                 stop = t0 + min(max(w.stop_s, w.start_s, 0.0), dur)
                 await _send(
                     ws,
                     {
                         "type": "text",
-                        "text": w.text,
+                        "text": text,
                         "start_s": start,
                         "stop_s": stop,
                         "stream_id": 0,
@@ -408,6 +411,18 @@ def _voices(uid: str | None) -> tuple[int, object]:
     if found is None:
         return 404, {"detail": f"voice {uid} not found"}
     return 200, found
+
+
+_TRAILING_DASHES = re.compile(r"[\u2014\u2013-]+$")
+
+
+def _spoken(word: str) -> str:
+    """A word as reported back in TTS `text`: trailing dashes dropped (a bare
+    dash disappears). gradbot keeps these words as the assistant's spoken
+    reply, and its system prompt reads a reply ending in "\u2014" as "you were
+    interrupted"; local LLMs sometimes end replies with " \u2014" themselves,
+    which then derails the next turn ("noise on my end")."""
+    return _TRAILING_DASHES.sub("", word)
 
 
 def _normalize(path: str) -> str:
