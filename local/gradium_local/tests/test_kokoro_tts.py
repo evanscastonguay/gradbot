@@ -72,8 +72,10 @@ class FakeSynthesizer:
         )
 
 
-def kokoro_server(synth: FakeSynthesizer) -> RunningServer:
-    backend = KokoroTtsBackend(synthesizer=synth, idle_flush_s=IDLE_S)
+def kokoro_server(synth: FakeSynthesizer, first_words: int | None = 5) -> RunningServer:
+    # Chunking tests below were written for a 5-word first chunk; the
+    # default (3) is covered by its own test.
+    backend = KokoroTtsBackend(synthesizer=synth, idle_flush_s=IDLE_S, first_words=first_words)
     return RunningServer(create_app(Backends(stt=StubSttBackend(), tts=backend)))
 
 
@@ -163,6 +165,16 @@ async def test_first_chunk_flushes_after_five_words_later_ones_wait_for_sentence
     assert [m["text"] for m in msgs if m["type"] == "text"] == reply.split()
 
 
+async def test_default_first_chunk_is_three_words(monkeypatch):
+    # Latency default: the reply's first audio waits for 3 words, not 5.
+    monkeypatch.delenv("GRADIUM_LOCAL_KOKORO_FIRST_WORDS", raising=False)
+    synth = FakeSynthesizer()
+    with kokoro_server(synth, first_words=None) as srv:
+        async with connect(srv.ws("speech/tts")) as ws:
+            await synthesize(ws, "The weather today is sunny and warm.")
+    assert [text for text, _ in synth.calls] == ["The weather today", "is sunny and warm."]
+
+
 async def test_first_chunk_flushes_at_the_first_clause_of_three_words(server, synth):
     # "Ah," alone would be a blip of audio followed by a gap.
     async with connect(server.ws("speech/tts")) as ws:
@@ -178,7 +190,7 @@ async def test_words_are_spoken_before_the_audio_so_far_runs_out(synth):
     # Word-by-word text (as gradbot sends it via the LLM shim). The second
     # sentence has no punctuation yet, but the first chunk's audio (0.9 s)
     # is nearly played: speak the complete words now rather than go silent.
-    backend = KokoroTtsBackend(synthesizer=synth, idle_flush_s=0)
+    backend = KokoroTtsBackend(synthesizer=synth, idle_flush_s=0, first_words=5)
     app = create_app(Backends(stt=StubSttBackend(), tts=backend))
     with RunningServer(app) as srv:
         async with connect(srv.ws("speech/tts")) as ws:

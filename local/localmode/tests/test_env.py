@@ -10,7 +10,7 @@ def test_points_gradbot_at_local_services():
     # gradbot talks to Ollama through the LLM shim (word-sized chunks).
     assert env["LLM_BASE_URL"] == "http://127.0.0.1:11435/v1"
     assert env["LLM_API_KEY"] == "ollama"
-    assert env["LLM_MODEL"] == "qwen2.5:7b"
+    assert env["LLM_MODEL"] == "qwen2.5:3b"
     assert env["GRADBOT_DEMOS"] == "simple_chat,fantasy_shop"
     assert env["PATH"] == "/usr/bin"
 

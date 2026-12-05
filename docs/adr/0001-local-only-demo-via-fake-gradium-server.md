@@ -63,3 +63,51 @@ Decision: the Fake Gradium Server serves `GET .../voices/` (list) and `.../voice
 gradbot forwards LLM text to TTS only when its buffer ends with a space or punctuation (`multiplex.rs`, `llm_to_tts`). Ollama streams tokens with a leading space (`" often"`), so the buffer only ends at punctuation, and the reply reaches TTS one clause or sentence at a time. Measured with `session_probe` (simple_chat, 6 runs each, a second stack running on the same machine): first LLM word to first TTS audio median 1.48 s direct versus 0.96 s through a re-chunking proxy; end of speech to first reply audio median 3.01 s versus 2.54 s. Buffering the first chunk early in Kokoro alone cannot help, because the text has not arrived yet.
 
 Decision: `run` starts `localmode.llm_shim` (stdlib, port 11435, `LOCAL_LLM_SHIM_PORT`), a pass-through proxy to Ollama that holds each streamed chunk's trailing partial word until the next chunk, so every chunk ends at a word boundary. `LLM_BASE_URL` points at the shim. Tool calls, finish events and non-streaming requests pass through, with held text flushed first. This adds one stdlib process and no gradbot change. The cost is one token of delay per word.
+
+## Addendum 2026-12-05: latency first (smaller LLM, shorter first TTS chunk)
+
+Measured on the real stack (16 GB M1, nothing else running): `local/localmode/src/localmode/session_probe.py` speaks five `say` questions plus one with a 0.7 s mid-sentence pause into simple_chat in real time, twice per variant. Each probe reports when gradbot flushes, ends the turn, gets the first LLM word and the first TTS audio, timed from the end of speech. Medians cover the 8 single-turn runs per variant.
+
+| Variant | First audio (median / p90) | End of turn | → first LLM word | → first TTS audio |
+|---|---|---|---|---|
+| baseline: `qwen2.5:7b`, 5-word first Kokoro chunk | 2.61 / 3.14 s | 0.61 | 0.98 | 1.02 |
+| separate STT and TTS inference locks | 2.95 / 3.51 s | 0.62 | 1.00 | 1.39 |
+| VAD head 1 (1 s horizon) reported as `vad[2]` | 2.77 / 3.34 s | 0.59 | 0.97 | 1.29 |
+| VAD head 0 (0.5 s horizon) reported as `vad[2]` | 2.96 / 3.27 s | 0.59 | 1.00 | 1.33 |
+| `qwen2.5:3b` | 1.97 / 2.15 s | 0.59 | 0.48 | 0.85 |
+| **`qwen2.5:3b`, 3-word first chunk** | **1.62 / 1.65 s** | 0.59 | 0.44 | 0.58 |
+| `qwen2.5:3b`, 2-word first chunk | 1.57 / 1.66 s | 0.63 | 0.46 | 0.48 |
+
+Micro-benchmarks:
+- **LLM, Ollama direct, simple_chat prompt, warm.** Time to first token, time to 5 words, and tokens per second:
+  - `qwen2.5:7b`: 0.41 s, 1.03 s, 11.5 tok/s.
+  - `qwen2.5:3b`: 0.25 s, 0.46 s, 24 tok/s.
+  - `llama3.2:1b`: 0.17 s, 0.35 s, 37 tok/s. Its facts were wrong ("Toronto was the capital").
+- **Kokoro on CPU, synthesis per chunk:**
+
+  | Words | Synthesis |
+  |---|---|
+  | 1 | 313 ms |
+  | 2 | 340 ms |
+  | 3 | 364 ms |
+  | 5 | 448 ms |
+  | 10 | 814 ms |
+  | 20 | 1285 ms |
+
+- **Moonshine streaming STT (`moonshine-voice` 0.1.6, tiny/small/medium, CPU)**, same WAVs:
+  - Compute is about 2 ms per 80 ms update, and all transcripts were correct.
+  - Its VAD completes an utterance 0.36–0.79 s after speech ends (median about 0.75 s), slower than Kyutai's end of turn (0.59 s including gradbot's 0.5 s flush).
+  - It also splits at the 0.7 s pause.
+  - It has no inactivity probability, so it would need an added VAD to drive gradbot's turn-taking.
+
+Findings:
+- End of turn is about 0.6 s in every variant: VAD crossing 0.8 takes about 0.2–0.4 s, and the flush about 0.26 s. STT is about a quarter of the latency, and no STT change measured here reduced it. Every variant also splits the turn at a 0.7 s pause.
+- The time goes to the LLM and to Kokoro waiting for, then synthesizing, its first chunk. The 3B halves both: it reaches 5 words in 0.46 s instead of 1.03 s. A 3-word first chunk saves another 0.35 s.
+
+Decision:
+- The default LLM becomes `qwen2.5:3b`, and the Kokoro first chunk is cut at 3 words (`GRADIUM_LOCAL_KOKORO_FIRST_WORDS`, default 3).
+- `LLM_MODEL=qwen2.5:7b` stays available for smarter replies at about 1 s more per turn.
+- Kyutai STT, VAD head 2 and the single inference lock are kept. The trial knobs for those were removed.
+- Licence cost: `qwen2.5:3b` is under the Qwen Research License (non-commercial research use), not Apache 2.0.
+- fantasy_shop tool-call reliability with the 3B is not measured yet (the 7B made 0/5 purchases).
+- Not reproduced here: the 2.5–4 s end-of-turn delays seen live with a real microphone while talking over the bot. Re-measure at the rehearsal.

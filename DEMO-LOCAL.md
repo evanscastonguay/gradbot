@@ -10,7 +10,7 @@ In **Local Mode** nothing leaves the machine. Every process listens on `127.0.0.
 
 | Process | Port | Role |
 |---|---|---|
-| Ollama | 11434 | local LLM (`qwen2.5:7b` by default). `run` reuses an Ollama that is already running. |
+| Ollama | 11434 | local LLM (`qwen2.5:3b` by default, chosen for latency). `run` reuses an Ollama that is already running. |
 | LLM shim | 11435 | pass-through proxy to Ollama that re-chunks streamed text at word ends (ADR 0001 addendum) |
 | Fake Gradium Server (`gradium-local`) | 8765 | speaks Gradium's STT/TTS websocket protocol. Speech Backends: Kyutai `stt-1b-en_fr` (STT, MLX) and Kokoro (TTS) |
 | Demo launcher | 8000 | `simple_chat` and `fantasy_shop` only (Demo allowlist `GRADBOT_DEMOS`) |
@@ -39,7 +39,7 @@ local/bin/setup
 Setup takes no flags and is safe to re-run. A partial or interrupted setup continues where it stopped, and a re-run with everything in place takes 1 to 2 minutes. It does the following:
 
 1. Checks prerequisites.
-2. Pulls `qwen2.5:7b` and the fallback `qwen3:8b` into Ollama. It starts a temporary `ollama serve` if none is running. Set `LOCAL_SKIP_FALLBACK_LLM=1` to skip `qwen3:8b` (saves 4.9 GB).
+2. Pulls `qwen2.5:3b` and the fallback `qwen3:8b` into Ollama. It starts a temporary `ollama serve` if none is running. Set `LOCAL_SKIP_FALLBACK_LLM=1` to skip `qwen3:8b` (saves 4.9 GB).
 3. Creates the Fake Gradium Server environment (`local/gradium_local/.venv`, pinned lock).
 4. Downloads the speech weights into the Hugging Face cache (`kyutai/stt-1b-en_fr-candle` about 2.2 GB, `hexgrad/Kokoro-82M` about 0.3 GB), then checks them with the hubs set offline.
 5. Builds gradbot from this checkout into `demos/.venv`. The first build compiles the Rust code and takes a few minutes. Cargo output goes to `local/.cache/cargo-target`.
@@ -79,7 +79,7 @@ Environment variables `run` honours:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LLM_MODEL` | `qwen2.5:7b` | Ollama model. `LLM_MODEL=qwen3:8b local/bin/run` switches to the fallback, with thinking disabled automatically. |
+| `LLM_MODEL` | `qwen2.5:3b` | Ollama model. `LLM_MODEL=qwen2.5:7b` gives smarter but ~1 s slower replies (pull it first). `LLM_MODEL=qwen3:8b local/bin/run` switches to the fallback, with thinking disabled automatically. |
 | `LOCAL_GRADIUM_PORT`, `LOCAL_LAUNCHER_PORT`, `LOCAL_LLM_SHIM_PORT` | 8765, 8000, 11435 | Port overrides, for developers only. Do not use them to run a second stack on a 16 GB machine. |
 
 The Kyutai TTS 1.6B upgrade is not implemented yet. Kokoro is the only real TTS Speech Backend.
@@ -170,7 +170,7 @@ Check memory first (next section). Then look at the "ready in", "LLM … loaded"
 
 ### Memory: one stack at a time
 
-On a 16 GB machine, run **one** Local Mode stack at a time. `qwen2.5:7b` (4.8 GB) plus Kyutai STT (about 1.9 GB) plus Kokoro (under 0.5 GB) plus Chrome fits. A second stack, a second Ollama model, or a large IDE pushes the machine into swap, and turn latency climbs to 3.5–5 s.
+On a 16 GB machine, run **one** Local Mode stack at a time. `qwen2.5:3b` (1.9 GB; the optional 7B is 4.8 GB) plus Kyutai STT (about 1.9 GB) plus Kokoro (under 0.5 GB) plus Chrome fits. A second stack, a second Ollama model, or a large IDE pushes the machine into swap, and turn latency climbs to 3.5–5 s.
 
 - Check that no other `run` or `gradium-local` is running: `pgrep -fl gradium-local`.
 - Check what Ollama has loaded: `ollama ps`. Only the demo model should be listed.
@@ -184,7 +184,8 @@ Model weights used in Local Mode:
 |---|---|---|---|
 | Kyutai `stt-1b-en_fr` (`kyutai/stt-1b-en_fr-candle`, incl. Mimi codec and semantic VAD heads) | STT | CC-BY 4.0 | Kyutai, https://huggingface.co/kyutai/stt-1b-en_fr-candle |
 | Kokoro-82M (`hexgrad/Kokoro-82M`) | TTS | Apache 2.0 | hexgrad, https://huggingface.co/hexgrad/Kokoro-82M |
-| Qwen2.5 7B Instruct (`qwen2.5:7b`) | LLM | Apache 2.0 | Alibaba Cloud Qwen team, via Ollama |
+| Qwen2.5 3B Instruct (`qwen2.5:3b`, default) | LLM | Qwen Research License (non-commercial research use) | Alibaba Cloud Qwen team, via Ollama |
+| Qwen2.5 7B Instruct (`qwen2.5:7b`, optional) | LLM | Apache 2.0 | Alibaba Cloud Qwen team, via Ollama |
 | Qwen3 8B (`qwen3:8b`, fallback) | LLM | Apache 2.0 | Alibaba Cloud Qwen team, via Ollama |
 
 When showing the demo publicly, credit them, for example on a closing slide: "Speech recognition: Kyutai STT (CC-BY 4.0). Speech synthesis: Kokoro-82M (Apache 2.0). Language model: Qwen2.5 (Apache 2.0)." Kyutai TTS 1.6B (also CC-BY 4.0) would need the same credit if the upgrade is added.
@@ -193,14 +194,16 @@ gradbot itself is dual-licensed MIT / Apache 2.0 (`LICENSE-MIT`, `LICENSE-APACHE
 
 ## Known limitations
 
-- **fantasy_shop tool-call reliability.** In ticket 06, five scripted sword purchases with `qwen2.5:7b` succeeded **0/5**. The attendant acts out calling the manager but called `call_manager` in only 1 of 5 runs. The spec's bar is at least 4 out of 5. The fallback `LLM_MODEL=qwen3:8b` (thinking off) is prepared but **pending**: it has not been measured yet, and the default stays `qwen2.5:7b` until it is. On stage, expect to ask for the manager more than once.
+- **fantasy_shop tool-call reliability.** In ticket 06, five scripted sword purchases with `qwen2.5:7b` succeeded **0/5**. The attendant acts out calling the manager but called `call_manager` in only 1 of 5 runs. The spec's bar is at least 4 out of 5. The fallback `LLM_MODEL=qwen3:8b` (thinking off) is prepared but **pending**: it has not been measured yet, and `qwen2.5:3b` (now the default, for latency) has not been measured on purchases either. On stage, expect to ask for the manager more than once.
 - **"Noise on my end" replies come from the model.** `qwen2.5:7b` answers some off-topic questions with the system prompt's example excuse ("Sorry, there's some noise on my end…") even when the transcript is exact: 30–40 % of samples for a weather question when the request is replayed, and 0–2 in 6 live. It is not a pipeline fault, and Local Mode cannot fix it without changing the demos' prompts, which are out of scope.
 - **Latency (end of speech to first reply audio).** Measured:
   - 2.3–2.5 s on an idle machine before the LLM shim existed (ticket 05, 3 runs).
   - Median 2.54 s with the shim, but with a second stack running and swap full (ticket 06, 6 runs). Without the shim, that median was 3.01 s.
   - Breakdown: about 0.7 s to detect end of turn (VAD about 0.45 s plus flush), about 0.56 s to LLM start, and about 1 s from the first LLM word to the first TTS audio.
 
-  The spec target is about 2 s, so expect a little more. A measurement on an idle machine with the shim should be recorded at the rehearsal.
+  - **Current defaults (`qwen2.5:3b`, 3-word first Kokoro chunk), idle machine, scripted speech: median 1.62 s, p90 1.65 s** (16 runs; `qwen2.5:7b` with the old 5-word first chunk: 2.61 s). Breakdown: about 0.6 s to end of turn, 0.45 s to the first LLM word, 0.6 s to the first TTS audio. See the ADR 0001 latency addendum.
+
+  Real microphones add some time (room noise keeps the VAD lower for longer). Record live numbers at the rehearsal.
 - **Barge-in during long replies** can lag by up to about 0.5 s, because STT and the LLM share the GPU.
 - **English only.** No Kyutai TTS upgrade yet. Only `simple_chat` and `fantasy_shop` are mounted; the other demos return 404. Web fonts fall back to system fonts offline.
 

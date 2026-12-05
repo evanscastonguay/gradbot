@@ -75,6 +75,7 @@ async def main(wav_path: str | None, speech_end_s: float | None) -> dict:
                     chunk = speech[off : off + size].ljust(size, b"\0")
                 if state["speech_end_at"] is None and off / 2 / RATE >= speech_end_s:
                     state["speech_end_at"] = time.monotonic()
+                    r["speech_end_s"] = round(state["speech_end_at"] - t0, 2)
             await inp.send_audio(chunk)
             idx += 1
             if (

@@ -3,7 +3,7 @@
 Idempotent: every step is skipped or quick when already done, so an
 interrupted setup can simply be re-run. Steps:
 1. prerequisites (Apple Silicon, >= 16 GB RAM, Ollama, uv, Rust, free disk)
-2. LLMs: `ollama pull qwen2.5:7b` and the `qwen3:8b` fallback
+2. LLMs: `ollama pull qwen2.5:3b` and the `qwen3:8b` fallback
 3. Fake Gradium Server environment (`local/gradium_local/.venv`, pinned lock)
 4. STT/TTS weights (Kyutai STT, Kokoro + voices; spaCy model is a pinned dep)
    downloaded by loading the backends once, then verified offline

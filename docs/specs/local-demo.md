@@ -13,7 +13,7 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 
 - A **Fake Gradium Server** runs on `127.0.0.1`, speaking the same websocket protocol gradbot's Gradium client already uses for streaming STT and TTS. gradbot is pointed at it purely through configuration (`GRADIUM_BASE_URL` plus a dummy API key).
 - Behind it, local **Speech Backends** do the work: Kyutai `stt-1b-en_fr` on MLX for streaming STT (its semantic VAD heads drive turn-taking), and Kokoro for TTS (Kyutai TTS 1.6B as an opt-in upgrade).
-- The LLM is `qwen2.5:7b` served by native Ollama through its OpenAI-compatible endpoint.
+- The LLM is `qwen2.5:3b` (chosen for latency over `qwen2.5:7b`; ADR 0001 latency addendum) served by native Ollama through its OpenAI-compatible endpoint.
 - A `setup` command downloads everything once while online; a `run` command starts and **warms up** every process, then prints the demo URL. After setup, `run` works with Wi-Fi off.
 - The demos shown are `simple_chat` (basic conversation, barge-in) and `fantasy_shop` (multi-character, tool calls). Web-dependent demos are not mounted.
 - An operator runbook (`DEMO-LOCAL.md`) explains setup, the demo script, and the Wi-Fi-off checklist.
@@ -139,7 +139,7 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 - The voice catalog is emulated read-only from the Voice Mapping table: `GET .../voices/[uid]` (what the Python `gradium` client's `voice_get(include_catalog=True)` calls) returns the mapped voices with their Gradium names, `simple_chat`'s default (Skyler) first. Revised in ticket 06: an empty catalog left `simple_chat`'s frontend unable to start ("Select a voice first"). gradbot caches the catalog per process, so the launcher must start after the Fake Gradium Server (as `run` does).
 
 **LLM**
-- Native Ollama via its OpenAI-compatible endpoint, reached through the LLM shim (`LLM_BASE_URL=http://127.0.0.1:11435/v1` → Ollama 11434, dummy key; the shim re-chunks streamed text at word ends so gradbot streams words, not clauses, to TTS — ADR 0001 addendum). Default `qwen2.5:7b`; fallback `qwen3:8b` with thinking disabled if the tool-call reliability bar (≥4/5 scripted sword purchases) is not met. Kept resident (`keep_alive` indefinite) during `run`.
+- Native Ollama via its OpenAI-compatible endpoint, reached through the LLM shim (`LLM_BASE_URL=http://127.0.0.1:11435/v1` → Ollama 11434, dummy key; the shim re-chunks streamed text at word ends so gradbot streams words, not clauses, to TTS — ADR 0001 addendum). Default `qwen2.5:3b` (latency first: twice the tokens/s of the 7B; `LLM_MODEL=qwen2.5:7b` for smarter, slower replies); fallback `qwen3:8b` with thinking disabled if the tool-call reliability bar (≥4/5 scripted sword purchases) is not met. Kept resident (`keep_alive` indefinite) during `run`.
 
 **Demo launcher**
 - The combined demo launcher gains an optional environment allowlist of demo names to mount (e.g. `simple_chat,fantasy_shop`). Unset means the current behavior (mount everything). This is the only change to existing upstream files besides docs.
@@ -186,8 +186,9 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 
 ## Further Notes
 
-- **Memory budget (16 GB M1):** `qwen2.5:7b` Q4 (~4.7 GB) + Kyutai STT 1B (~2 GB) + Kokoro (<0.5 GB) leaves headroom for Chrome and the OS. Kyutai TTS 1.6B adds ~3–4 GB and may push into swap — hence opt-in.
+- **Memory budget (16 GB M1):** `qwen2.5:3b` Q4 (~1.9 GB; the 7B is ~4.7 GB) + Kyutai STT 1B (~2 GB) + Kokoro (<0.5 GB) leaves headroom for Chrome and the OS. Kyutai TTS 1.6B adds ~3–4 GB and may push into swap — hence opt-in.
 - **Latency budget (target ~2 s from end of speech to first audio):** gradbot's silence flush (~0.5 s) + LLM time-to-first-token (~0.3–0.6 s warm) + TTS first chunk (~0.2–0.4 s for Kokoro at sentence granularity).
+- **Latency experiments (2026-12-05, ADR 0001 latency addendum):** on the real stack with scripted speech, median end of speech → first reply audio went from 2.61 s (`qwen2.5:7b`, 5-word first Kokoro chunk) to **1.62 s** (`qwen2.5:3b`, 3-word first chunk; p90 1.65 s). End of turn is ~0.6 s in every variant (VAD ~0.2–0.4 s + flush); using a shorter-horizon VAD head, separate STT/TTS locks, or Moonshine STT did not reduce it. Both winning changes are now the defaults. The 3B is under the Qwen Research License (non-commercial), unlike the 7B's Apache 2.0.
 - **Main risk:** the VAD calibration. If the inactivity probability is miscalibrated, turn-taking either cuts users off or feels sluggish, and barge-in may misfire. The spike must check this first.
 - **Echo:** browser echo cancellation is on by default in both demos, but laptop speakers can still trigger false barge-ins; headphones are the official setup.
 - **Git:** work lives on the `local-demo` branch. `origin` is upstream `gradium-ai/gradbot` and must not be pushed to; pushes go to the presenter's fork once it exists (remote `fork`).

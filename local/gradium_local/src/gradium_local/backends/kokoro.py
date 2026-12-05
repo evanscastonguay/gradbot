@@ -8,6 +8,7 @@ only place torch/kokoro are imported.
 
 Config (env):
 - `GRADIUM_LOCAL_KOKORO_DEVICE` (default `cpu`; MPS measured slower on M1)
+- `GRADIUM_LOCAL_KOKORO_FIRST_WORDS` (default 3): first-chunk length cap
 - `GRADIUM_LOCAL_KOKORO_IDLE_S` (default 0.4): speak buffered text that has
   no clause boundary yet after this much silence from the client.
 
@@ -63,7 +64,10 @@ MIN_CLAUSE_CHARS = 10
 # FIRST_CHUNK_WORDS confirmed words, instead of waiting for a sentence
 # (which costs ~1 s of LLM tokens + synthesis). Shorter first chunks are a
 # blip of audio followed by a gap.
-FIRST_CHUNK_WORDS = 5
+# Default 3 (measured: 5 -> 3 words cut median end-of-speech -> first audio
+# from 1.97 s to 1.62 s with qwen2.5:3b); `GRADIUM_LOCAL_KOKORO_FIRST_WORDS`
+# overrides it. The minimum at a boundary is capped to it.
+FIRST_CHUNK_WORDS = 3
 FIRST_CHUNK_MIN_WORDS = 3
 # Later chunks wait for a sentence/clause, unless the audio produced so far
 # is about to run out: then the complete words buffered (at least
@@ -130,8 +134,15 @@ def _timed_words(words: list[str], segment: Segment, dur: float) -> list[TtsWord
 
 
 class KokoroTtsStream(TtsStream):
-    def __init__(self, synth: Synthesizer, voice: str, idle_flush_s: float | None):
+    def __init__(
+        self,
+        synth: Synthesizer,
+        voice: str,
+        idle_flush_s: float | None,
+        first_words: int = FIRST_CHUNK_WORDS,
+    ):
         self._synth = synth
+        self._first_words = first_words
         self._voice = voice
         self._buffer = ""
         self._first = True
@@ -175,10 +186,11 @@ class KokoroTtsStream(TtsStream):
         cuts = [
             m.end()
             for m in _BOUNDARY.finditer(self._buffer)
-            if len(self._buffer[: m.end()].split()) >= FIRST_CHUNK_MIN_WORDS
+            if len(self._buffer[: m.end()].split())
+            >= min(FIRST_CHUNK_MIN_WORDS, self._first_words)
         ]
-        if len(words) >= FIRST_CHUNK_WORDS:
-            cuts.append(words[FIRST_CHUNK_WORDS - 1].end())
+        if len(words) >= self._first_words:
+            cuts.append(words[self._first_words - 1].end())
         return min(cuts, default=0)
 
     def finish(self) -> Iterator[TtsChunk]:
@@ -359,6 +371,7 @@ class KokoroTtsBackend(TtsBackend):
         self,
         synthesizer: Synthesizer | None = None,
         idle_flush_s: float | None = None,
+        first_words: int | None = None,
     ):
         if synthesizer is None:
             device = os.environ.get("GRADIUM_LOCAL_KOKORO_DEVICE", "cpu")
@@ -367,8 +380,15 @@ class KokoroTtsBackend(TtsBackend):
             idle_flush_s = float(
                 os.environ.get("GRADIUM_LOCAL_KOKORO_IDLE_S", DEFAULT_IDLE_S)
             )
+        if first_words is None:
+            first_words = int(
+                os.environ.get("GRADIUM_LOCAL_KOKORO_FIRST_WORDS", FIRST_CHUNK_WORDS)
+            )
+        if first_words < 1:
+            raise ValueError(f"GRADIUM_LOCAL_KOKORO_FIRST_WORDS must be >= 1: {first_words}")
         self._synth = synthesizer
         self.idle_flush_s = idle_flush_s or None
+        self.first_words = first_words
 
     def warmup(self) -> None:
         self._synth.warmup()
@@ -376,4 +396,4 @@ class KokoroTtsBackend(TtsBackend):
     def new_stream(self, voice_id: str | None) -> TtsStream:
         voice = kokoro_voice(voice_id)
         log.info("TTS stream: voice_id %s -> Kokoro %s", voice_id, voice)
-        return KokoroTtsStream(self._synth, voice, self.idle_flush_s)
+        return KokoroTtsStream(self._synth, voice, self.idle_flush_s, self.first_words)

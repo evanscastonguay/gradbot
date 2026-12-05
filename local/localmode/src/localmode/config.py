@@ -26,7 +26,7 @@ GRADIUM_URL = f"http://{HOST}:{GRADIUM_PORT}"
 LAUNCHER_URL = f"http://{HOST}:{LAUNCHER_PORT}"
 LLM_SHIM_URL = f"http://{HOST}:{LLM_SHIM_PORT}"
 
-DEFAULT_LLM = "qwen2.5:7b"
+DEFAULT_LLM = "qwen2.5:3b"
 FALLBACK_LLM = "qwen3:8b"
 DEMOS = ("simple_chat", "fantasy_shop")
 
