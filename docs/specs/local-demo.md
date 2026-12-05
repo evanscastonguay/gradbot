@@ -138,6 +138,7 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 
 **Voice Mapping**
 - One table mapping Gradium `voice_id`s to local voices. Defaults: `simple_chat` default voice → `af_heart`; `fantasy_shop` attendant (Grumbold, gruff male) → `bm_george`; manager (secretly a princess) → `af_bella`; any unknown or null `voice_id` → `af_heart`. Voice IDs are taken from the demos' existing configuration, not changed in the demos.
+- Kyutai TTS (opt-in) voices from `kyutai/tts-voices`: `simple_chat` default → `unmute-prod-website/default_voice` (CC0); attendant → `vctk/p237_023` (deep male, CC-BY 4.0); manager → `vctk/p225_023` (female, CC-BY 4.0); unknown or null → the `simple_chat` default.
 - The voice catalog is emulated read-only from the Voice Mapping table: `GET .../voices/[uid]` (what the Python `gradium` client's `voice_get(include_catalog=True)` calls) returns the mapped voices with their Gradium names, `simple_chat`'s default (Skyler) first. Revised in ticket 06: an empty catalog left `simple_chat`'s frontend unable to start ("Select a voice first"). gradbot caches the catalog per process, so the launcher must start after the Fake Gradium Server (as `run` does).
 
 **LLM**

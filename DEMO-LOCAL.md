@@ -41,7 +41,7 @@ Setup takes no flags and is safe to re-run. A partial or interrupted setup conti
 1. Checks prerequisites.
 2. Pulls `qwen2.5:3b` and the fallback `qwen3:8b` into Ollama. It starts a temporary `ollama serve` if none is running. Set `LOCAL_SKIP_FALLBACK_LLM=1` to skip `qwen3:8b` (saves 4.9 GB).
 3. Creates the Fake Gradium Server environment (`local/gradium_local/.venv`, pinned lock).
-4. Downloads the speech weights into the Hugging Face cache (`kyutai/stt-1b-en_fr-candle` about 2.2 GB, `hexgrad/Kokoro-82M` about 0.3 GB), then checks them with the hubs set offline.
+4. Downloads the speech weights into the Hugging Face cache (`kyutai/stt-1b-en_fr-candle` about 2.2 GB, `hexgrad/Kokoro-82M` about 0.3 GB), then checks them with the hubs set offline. With `LOCAL_TTS=kyutai local/bin/setup` it also downloads the opt-in Kyutai TTS (`kyutai/tts-1.6b-en_fr`, about 4.1 GB, plus the three mapped voice embeddings from `kyutai/tts-voices`); see [Opt-in: Kyutai TTS](#opt-in-kyutai-tts).
 5. Builds gradbot from this checkout into `demos/.venv`. The first build compiles the Rust code and takes a few minutes. Cargo output goes to `local/.cache/cargo-target`.
 6. Prints the disk space used per item.
 
@@ -80,9 +80,26 @@ Environment variables `run` honours:
 | Variable | Default | Effect |
 |---|---|---|
 | `LLM_MODEL` | `qwen2.5:3b` | Ollama model. `LLM_MODEL=qwen2.5:7b` gives smarter but ~1 s slower replies (pull it first). `LLM_MODEL=qwen3:8b local/bin/run` switches to the fallback, with thinking disabled automatically. |
+| `LOCAL_TTS` | `kokoro` | TTS Speech Backend. `LOCAL_TTS=kyutai local/bin/run` uses Kyutai TTS 1.6B (opt-in, set up with `LOCAL_TTS=kyutai local/bin/setup`; preflight fails with the missing files otherwise). Not real time on a 16 GB M1: see below. |
 | `LOCAL_GRADIUM_PORT`, `LOCAL_LAUNCHER_PORT`, `LOCAL_LLM_SHIM_PORT` | 8765, 8000, 11435 | Port overrides, for developers only. Do not use them to run a second stack on a 16 GB machine. |
 
-The Kyutai TTS 1.6B upgrade is not implemented yet. Kokoro is the only real TTS Speech Backend.
+### Opt-in: Kyutai TTS
+
+Kyutai TTS 1.6B (`kyutai/tts-1.6b-en_fr` on MLX) is a second TTS Speech Backend, under evaluation against Kokoro (spec: "Kyutai TTS evaluation (decision rule)"). Kokoro stays the default.
+
+```sh
+LOCAL_TTS=kyutai local/bin/setup   # once, online: also fetches ~4.1 GB
+LOCAL_TTS=kyutai local/bin/run
+```
+
+Voices (Voice Mapping, `local/gradium_local/src/gradium_local/voices.py`): Skyler → `unmute-prod-website/default_voice.wav` (female), Grumbold (attendant) → `vctk/p237_023.wav` (deep Scottish male), Princess (manager) → `vctk/p225_023.wav` (southern English female); unknown or null voice ids → Skyler's voice.
+
+Settings (env vars read by the Fake Gradium Server):
+- `GRADIUM_LOCAL_KYUTAI_TTS_BITS`: 8 (default), 0 for bf16 (about 4× slower), or 4 (garbles the speech).
+- `GRADIUM_LOCAL_KYUTAI_TTS_FIRST_WORDS`: 3.
+- `GRADIUM_LOCAL_KYUTAI_TTS_IDLE_S`: 0.4.
+
+**Measured standalone on the 16 GB M1, it is not real time** (ADR 0001 Kyutai TTS addendum). It takes about 140 ms of compute per 80 ms of audio at 8 bits. The first audio of every reply needs about 2.5 s, because the model generates its 1.28 s acoustic delay before any sound. Expect late first audio and gaps inside long replies. Use it to compare voices, not on stage.
 
 ## 4. Demo script
 
@@ -188,7 +205,17 @@ Model weights used in Local Mode:
 | Qwen2.5 7B Instruct (`qwen2.5:7b`, optional) | LLM | Apache 2.0 | Alibaba Cloud Qwen team, via Ollama |
 | Qwen3 8B (`qwen3:8b`, fallback) | LLM | Apache 2.0 | Alibaba Cloud Qwen team, via Ollama |
 
-When showing the demo publicly, credit them, for example on a closing slide: "Speech recognition: Kyutai STT (CC-BY 4.0). Speech synthesis: Kokoro-82M (Apache 2.0). Language model: Qwen2.5 (Apache 2.0)." Kyutai TTS 1.6B (also CC-BY 4.0) would need the same credit if the upgrade is added.
+Opt-in Kyutai TTS (`LOCAL_TTS=kyutai`) adds:
+
+| Model / data | Use | Licence | Source |
+|---|---|---|---|
+| Kyutai TTS 1.6B (`kyutai/tts-1.6b-en_fr`, incl. Mimi codec) | TTS | CC-BY 4.0 | Kyutai, https://huggingface.co/kyutai/tts-1.6b-en_fr |
+| Voice `unmute-prod-website/default_voice` (Skyler) | TTS voice | CC0 (Kyutai's own recording) | https://huggingface.co/kyutai/tts-voices |
+| Voices `vctk/p237_023`, `vctk/p225_023` (Grumbold, Princess) | TTS voices | CC-BY 4.0 (VCTK corpus, University of Edinburgh CSTR) | https://huggingface.co/kyutai/tts-voices, https://datashare.ed.ac.uk/handle/10283/3443 |
+
+The `expresso/` and `ears/` voices in `kyutai/tts-voices` are CC-BY-NC 4.0 (non-commercial) and are deliberately not used.
+
+When showing the demo publicly, credit them, for example on a closing slide: "Speech recognition: Kyutai STT (CC-BY 4.0). Speech synthesis: Kokoro-82M (Apache 2.0). Language model: Qwen2.5 (Apache 2.0)." With `LOCAL_TTS=kyutai`, credit "Speech synthesis: Kyutai TTS 1.6B (CC-BY 4.0), voices from the VCTK corpus (CC-BY 4.0)" instead.
 
 gradbot itself is dual-licensed MIT / Apache 2.0 (`LICENSE-MIT`, `LICENSE-APACHE`).
 
@@ -205,7 +232,7 @@ gradbot itself is dual-licensed MIT / Apache 2.0 (`LICENSE-MIT`, `LICENSE-APACHE
 
   Real microphones add some time (room noise keeps the VAD lower for longer). Record live numbers at the rehearsal.
 - **Barge-in during long replies** can lag by up to about 0.5 s, because STT and the LLM share the GPU.
-- **English only.** No Kyutai TTS upgrade yet. Only `simple_chat` and `fantasy_shop` are mounted; the other demos return 404. Web fonts fall back to system fonts offline.
+- **English only.** Kyutai TTS is an opt-in and too slow for real time on a 16 GB M1 (see [Opt-in: Kyutai TTS](#opt-in-kyutai-tts)). Only `simple_chat` and `fantasy_shop` are mounted; the other demos return 404. Web fonts fall back to system fonts offline.
 
 ## Rehearsal results
 

@@ -111,3 +111,42 @@ Decision:
 - Licence cost: `qwen2.5:3b` is under the Qwen Research License (non-commercial research use), not Apache 2.0.
 - fantasy_shop tool-call reliability with the 3B is not measured yet (the 7B made 0/5 purchases).
 - Not reproduced here: the 2.5–4 s end-of-turn delays seen live with a real microphone while talking over the bot. Re-measure at the rehearsal.
+
+## Addendum 2026-12-05: Kyutai TTS backend, standalone measurements (ticket 08)
+
+Built: `GRADIUM_LOCAL_TTS=kyutai` (or `LOCAL_TTS=kyutai` for `setup`/`run`) selects `kyutai/tts-1.6b-en_fr` on MLX (`moshi-mlx` 0.3.0), pinned revisions, cache-only unless `GRADIUM_LOCAL_KYUTAI_TTS_ALLOW_DOWNLOAD=1` (`gradium-local --download` sets it). Text buffering is Kokoro's, now shared in `backends/chunking.py`: a 3-word first chunk, then sentences or clauses. The "starving" cut is off for Kyutai, because each chunk costs about 18 fixed model steps. Within a chunk, audio streams frame by frame: one 80 ms model step per frame, pulled one at a time under the shared inference lock, so STT steps interleave. Audio is upsampled from 24 to 48 kHz continuously across frames. Word timings come from the model's state machine: a word consumed at step k plays in audio frame k. The upstream stop rule (2 steps after the text plus the acoustic delay) clipped long last words ("2347" was heard as "2340"), so generation runs on until a quiet frame, at most 25 more steps. True word-level streaming (one generation fed while the LLM streams) was not attempted: MLX has no streaming-text API, and it would need a custom loop that idles the model while text is late.
+
+Voices come from `kyutai/tts-voices`:
+- Skyler → `unmute-prod-website/default_voice` (CC0).
+- Grumbold → `vctk/p237_023`, a deep Scottish male (CC-BY 4.0).
+- Princess → `vctk/p225_023`, a southern English female (CC-BY 4.0).
+
+The `expresso/` and `ears/` voices are non-commercial, so they are not used. Kokoro stays the default.
+
+Measured standalone (no server) on the 16 GB M1, **with the live demo resident** (gradium-local, launcher, Ollama `qwen2.5:3b`, Chrome) and the machine already swapping. Swap used grew from 3.8 GB to about 14 GB at its peak during these runs, and was 9.5 GB at the end, so all numbers are pessimistic for a quiet machine. Each figure is the median of 3 runs after warm-up (bf16: 1 run). "First audio" is the first 80 ms frame out of the synthesizer; "full" is the whole chunk. Kokoro synthesizes a chunk in one go, so its first audio equals its full time.
+
+| Engine | Load (warm page cache) | Memory: MLX active / peak, process RSS | 3 words, first / full | 5 words | 10 words | 20 words (2 sentences), full and RTF |
+|---|---|---|---|---|---|---|
+| Kokoro (CPU), from the latency addendum | ~6 s cold | ~1 GB RSS | 364 ms | 448 ms | 814 ms | 1285 ms, ~0.2 |
+| **Kyutai 8-bit (default)** | 0.9–1.4 s, plus 17–19 s warm-up (3 voices) | 3.4 GB after load; 3.9 / 4.7 GB after runs; RSS 2.6 GB | 2460–2670 / 5241–5919 ms | 2466–2664 / 6979–7804 ms | 2468–2677 / 8068–8762 ms | 13.3–13.9 s for 6.4–6.6 s of audio, RTF 2.0–2.2 |
+| Kyutai 4-bit (garbled, rejected) | 1.4 s, plus 13.7 s warm-up | 2.2 GB after load; 2.8 / 3.6 GB after runs | 2006 / 4498 ms | 2015 / 5554 ms | 2006 / 6547 ms | 10.9 s for 7.0 s, RTF 1.55 |
+| Kyutai bf16 | 1.5 s, plus 62 s warm-up | 3.7 GB after load; 4.2 / 5.3 GB after runs; RSS 4.0 GB | 9428 / 21005 ms | 9450 / 25434 ms | 9415 / 28965 ms | 47.5 s for 6.2 s, RTF 7.7 |
+
+(8-bit: two runs at different swap levels, given as ranges.)
+
+Per model step (80 ms of audio):
+- 8-bit: ~138–148 ms.
+- 4-bit: ~110 ms.
+- bf16: ~500 ms. float16 gave the same ~510 ms unquantized, so M1's lack of native bf16 is not the cause.
+
+Quantization uses the upstream scope: depformer, main self-attention and gating. The cross-attention cannot be quantized with `nn.quantize` in moshi-mlx 0.3.0, because it slices its raw weight.
+
+**4-bit garbles the speech.** It is loud, speech-shaped noise: Kyutai STT transcribes nothing or unrelated words. A slow test now checks intelligibility with Kyutai STT (`test_speech_is_intelligible`). 8-bit transcribes essentially exactly.
+
+Findings:
+- **Not real time on this M1 at any usable precision.** Each 80 ms frame takes ≥ 138 ms at 8 bits (RTF ≈ 1.7 per step, 2.0–3.0 per chunk including the fixed steps). Playback would underrun inside every reply longer than a few words, and that is before STT and the LLM share the GPU.
+- **First audio is ≥ 2.5 s per reply by construction.** Before the first frame, the model generates its 1.28 s acoustic delay (16 steps) plus 2 padding steps, so first audio ≈ 18 × step time. That is about 2.5 s at 8 bits, against Kokoro's 0.36 s for a 3-word chunk. Through the server, with words fed at 25/s, first audio was 2.96 s (Kokoro: 0.47 s). With ~1 s of end of turn and LLM on top, the end-to-end median would be ≥ 3.5 s, above the spec's 2.0 s bar.
+- A dangling 3-word first chunk lets Kyutai improvise. "Hello there, how" became "how are you doing" before the next chunk's "can I help you today?". Kokoro does not do this.
+- Kyutai TTS therefore fails the decision rule's latency and real-time conditions on this machine, even before the end-to-end A/B. The listening set (`kokoro_*.wav` and `kyutai_*.wav` at 8 bits, 48 kHz) is rendered for the presenter's preference. The end-to-end session_probe A/B on the real stack is left to the orchestrator.
+
+Decision (standalone part): Kokoro stays the default. Kyutai TTS is an env opt-in: 8-bit by default, with `GRADIUM_LOCAL_KYUTAI_TTS_BITS=0` for bf16 and `4` available but garbled.

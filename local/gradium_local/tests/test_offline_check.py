@@ -39,6 +39,20 @@ def test_stub_backends_need_nothing(tmp_path):
     assert "ok" in proc.stdout.lower()
 
 
+def test_opt_in_kyutai_tts_names_its_weights(tmp_path):
+    proc = check(tmp_path, "--stt", "stub", "--tts", "kyutai")
+    assert proc.returncode == 1
+    assert "kyutai/tts-1.6b-en_fr" in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.slow
+def test_kyutai_tts_cache_is_complete_when_opted_in(tmp_path):
+    """Needs `LOCAL_TTS=kyutai local/bin/setup` (weights + mapped voices)."""
+    proc = check(tmp_path, "--stt", "stub", "--tts", "kyutai", cache="default")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
 @pytest.mark.slow
 def test_real_cache_is_complete(tmp_path):
     """Needs setup to have run (weights in the default HF cache)."""

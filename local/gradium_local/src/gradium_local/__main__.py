@@ -138,6 +138,7 @@ def _main(argv: list[str] | None) -> int:
     )
     if args.download:
         os.environ["GRADIUM_LOCAL_STT_ALLOW_DOWNLOAD"] = "1"
+        os.environ["GRADIUM_LOCAL_KYUTAI_TTS_ALLOW_DOWNLOAD"] = "1"
     t0 = time.monotonic()
     try:
         backends = load_backends({"stt": args.stt, "tts": args.tts})

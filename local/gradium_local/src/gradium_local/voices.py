@@ -1,10 +1,12 @@
-"""Voice Mapping: Gradium `voice_id` -> local Kokoro voice.
+"""Voice Mapping: Gradium `voice_id` -> local Kokoro / Kyutai TTS voice.
 
 The one table to edit when a demo uses a new Gradium voice. Unknown or
 missing ids fall back to `DEFAULT_KOKORO_VOICE`; mapping never fails.
 Kokoro voice names start with their language: `a*` American English,
 `b*` British English (the backend loads one pipeline per prefix), then
-`f`/`m` for female/male.
+`f`/`m` for female/male. Kyutai TTS voices are paths of voice embeddings
+in the `kyutai/tts-voices` repo (without the model-specific suffix); each
+voice's dataset licence is noted next to it.
 
 The same table is served as the voice catalog (`GET .../voices/`), so the
 demos' voice pickers list exactly the voices that work offline.
@@ -15,24 +17,30 @@ from __future__ import annotations
 from typing import NamedTuple
 
 DEFAULT_KOKORO_VOICE = "af_heart"
+# Kyutai's own recording used by unmute.sh (CC0): clear US female voice.
+DEFAULT_KYUTAI_VOICE = "unmute-prod-website/default_voice.wav"
 
 
 class MappedVoice(NamedTuple):
     name: str  # Gradium's name for the voice (shown in the voice picker)
     kokoro: str
+    kyutai: str
 
 
 # Order = catalog order; the first entry is the voice pickers' default.
 VOICES: dict[str, MappedVoice] = {
     # demos/simple_chat DEFAULT_VOICE_ID
-    "cLONiZ4hQ8VpQ4Sz": MappedVoice("Skyler", "af_heart"),
+    "cLONiZ4hQ8VpQ4Sz": MappedVoice("Skyler", "af_heart", DEFAULT_KYUTAI_VOICE),
     # demos/fantasy_shop/game.py VOICES (English): attendant "Grumbold"
     # (Gradium: Toby) and manager "Princess Celestia" (Gradium: Pippa), as
     # set by the spec; distinct accent and timbre make the switch audible.
-    "dME3IWyZBvmh1n1q": MappedVoice("Toby", "bm_george"),
-    "uem82D50GRv2Dwma": MappedVoice("Pippa", "af_bella"),
+    # Kyutai: VCTK speakers (CC BY 4.0): p237 deep Scottish male (gruff
+    # shopkeeper), p225 southern-English female (princess).
+    "dME3IWyZBvmh1n1q": MappedVoice("Toby", "bm_george", "vctk/p237_023.wav"),
+    "uem82D50GRv2Dwma": MappedVoice("Pippa", "af_bella", "vctk/p225_023.wav"),
 }
 KOKORO_VOICES: dict[str, str] = {uid: v.kokoro for uid, v in VOICES.items()}
+KYUTAI_VOICES: dict[str, str] = {uid: v.kyutai for uid, v in VOICES.items()}
 
 _REGIONS = {"a": "us", "b": "gb"}
 _GENDERS = {"f": "female", "m": "male"}
@@ -48,6 +56,18 @@ def kokoro_voice(voice_id: str | None) -> str:
 def kokoro_voices_in_use() -> set[str]:
     """Every Kokoro voice the table can produce (preloaded at warm-up)."""
     return {DEFAULT_KOKORO_VOICE, *KOKORO_VOICES.values()}
+
+
+def kyutai_voice(voice_id: str | None) -> str:
+    """The Kyutai TTS voice for a Gradium voice id (default for None/unknown)."""
+    if voice_id is None:
+        return DEFAULT_KYUTAI_VOICE
+    return KYUTAI_VOICES.get(voice_id, DEFAULT_KYUTAI_VOICE)
+
+
+def kyutai_voices_in_use() -> set[str]:
+    """Every Kyutai TTS voice the table can produce (downloaded by setup)."""
+    return {DEFAULT_KYUTAI_VOICE, *KYUTAI_VOICES.values()}
 
 
 def catalog() -> list[dict]:

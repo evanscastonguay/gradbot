@@ -30,6 +30,21 @@ DEFAULT_LLM = "qwen2.5:3b"
 FALLBACK_LLM = "qwen3:8b"
 DEMOS = ("simple_chat", "fantasy_shop")
 
+# TTS Speech Backend: Kokoro by default; `LOCAL_TTS=kyutai` opts in to
+# Kyutai TTS (setup then also downloads its ~4 GB of weights and voices).
+DEFAULT_TTS = "kokoro"
+
+
+def selected_tts(environ: Mapping[str, str]) -> str:
+    return environ.get("LOCAL_TTS") or environ.get("GRADIUM_LOCAL_TTS") or DEFAULT_TTS
+
+
+def tts_backends(environ: Mapping[str, str]) -> list[str]:
+    """TTS backends setup must make available offline (default first)."""
+    selected = selected_tts(environ)
+    return [DEFAULT_TTS] + ([selected] if selected != DEFAULT_TTS else [])
+
+
 # Interpreters and entry points created by setup.
 GRADIUM_PY = GRADIUM_DIR / ".venv" / "bin" / "python"
 GRADIUM_CLI = GRADIUM_DIR / ".venv" / "bin" / "gradium-local"
@@ -52,6 +67,7 @@ def local_env(environ: Mapping[str, str]) -> dict[str, str]:
         LLM_API_KEY="ollama",
         LLM_MODEL=environ.get("LLM_MODEL") or DEFAULT_LLM,
         GRADBOT_DEMOS=",".join(DEMOS),
+        GRADIUM_LOCAL_TTS=selected_tts(environ),
         HF_HUB_OFFLINE="1",
         TRANSFORMERS_OFFLINE="1",
     )

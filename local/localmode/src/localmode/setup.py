@@ -6,7 +6,8 @@ interrupted setup can simply be re-run. Steps:
 2. LLMs: `ollama pull qwen2.5:3b` and the `qwen3:8b` fallback
 3. Fake Gradium Server environment (`local/gradium_local/.venv`, pinned lock)
 4. STT/TTS weights (Kyutai STT, Kokoro + voices; spaCy model is a pinned dep)
-   downloaded by loading the backends once, then verified offline
+   downloaded by loading the backends once, then verified offline; with
+   `LOCAL_TTS=kyutai` also Kyutai TTS + its mapped voices (opt-in)
 5. demos environment with gradbot built from this checkout (`demos/.venv`)
 6. disk report
 """
@@ -36,11 +37,14 @@ from .config import LOGS_DIR
 from .config import OLLAMA_PORT
 from .config import OLLAMA_URL
 from .config import REPO
+from .config import tts_backends
 from .disk import human
 from .disk import tree_size
 from .procs import Supervisor
 
 HF_REPOS = ("kyutai/stt-1b-en_fr-candle", "hexgrad/Kokoro-82M")
+# Only when opted in (LOCAL_TTS=kyutai).
+KYUTAI_TTS_REPOS = ("kyutai/tts-1.6b-en_fr", "kyutai/tts-voices")
 
 
 def step(msg: str) -> None:
@@ -57,6 +61,32 @@ def hf_cache() -> Path:
         return Path(os.environ["HF_HUB_CACHE"])
     home = os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface"
     return Path(home) / "hub"
+
+
+def fetch_speech_models(selection: list[str]) -> None:
+    """Make the selected backends' weights available offline: nothing to do
+    if `--check` passes, else load them once with downloads allowed."""
+    check = subprocess.run(
+        [GRADIUM_CLI, "--check", *selection],
+        env={**os.environ, "HF_HUB_OFFLINE": "1"},
+        capture_output=True,
+        text=True,
+    )
+    if check.returncode == 0:
+        print("  already cached")
+    else:
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+        }
+        # Loads the backends once, fetching what is missing; exits via
+        # os._exit (sentencepiece + spaCy crash at normal interpreter exit).
+        sh([GRADIUM_CLI, "--download", *selection], env=env)
+    sh(
+        [GRADIUM_CLI, "--check", *selection],
+        env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"},
+    )
 
 
 def pull_llms(models: list[str]) -> dict[str, int]:
@@ -88,12 +118,14 @@ def pull_llms(models: list[str]) -> dict[str, int]:
         sup.stop_all()
 
 
-def report_disk(llm_sizes: dict[str, int], free_before: int) -> None:
+def report_disk(
+    llm_sizes: dict[str, int], free_before: int, hf_repos: tuple[str, ...]
+) -> None:
     import shutil
 
     step("disk used by Local Mode")
     sizes = {f"Ollama {m}": size for m, size in llm_sizes.items()}
-    for repo in HF_REPOS:
+    for repo in hf_repos:
         sizes[f"HF {repo}"] = tree_size(
             hf_cache() / f"models--{repo.replace('/', '--')}"
         )
@@ -116,6 +148,7 @@ def main() -> None:
     import shutil
 
     skip_fallback = os.environ.get("LOCAL_SKIP_FALLBACK_LLM") == "1"
+    tts = tts_backends(os.environ)
     step("checking prerequisites")
     problems = prerequisite_problems(probe_machine(REPO))
     if problems:
@@ -134,27 +167,10 @@ def main() -> None:
         sh(["uv", "sync", "--frozen", "--project", GRADIUM_DIR])
 
         step("STT/TTS weights (Kyutai STT ~2.2 GB, Kokoro ~0.3 GB)")
-        check = subprocess.run(
-            [GRADIUM_CLI, "--check"],
-            env={**os.environ, "HF_HUB_OFFLINE": "1"},
-            capture_output=True,
-            text=True,
-        )
-        if check.returncode == 0:
-            print("  already cached")
-        else:
-            env = {
-                k: v
-                for k, v in os.environ.items()
-                if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
-            }
-            # Loads both backends once, fetching what is missing; exits via
-            # os._exit (sentencepiece + spaCy crash at normal interpreter exit).
-            sh([GRADIUM_CLI, "--download"], env=env)
-        sh(
-            [GRADIUM_CLI, "--check"],
-            env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"},
-        )
+        fetch_speech_models([])
+        if "kyutai" in tts:
+            step("Kyutai TTS weights + mapped voices (~4.1 GB, opted in: LOCAL_TTS)")
+            fetch_speech_models(["--stt", "stub", "--tts", "kyutai"])
 
         step("demos environment with gradbot built from this checkout")
         print("  (first build compiles gradbot's Rust code: a few minutes)")
@@ -181,7 +197,11 @@ def main() -> None:
         print(f"\n[setup] failed: {e}", file=sys.stderr)
         sys.exit(1)
 
-    report_disk(llm_sizes, free_before)
+    report_disk(
+        llm_sizes,
+        free_before,
+        HF_REPOS + (KYUTAI_TTS_REPOS if "kyutai" in tts else ()),
+    )
     print(f"\n[setup] done. Start the demo (Wi-Fi may be off) with: {LOCAL}/bin/run")
 
 

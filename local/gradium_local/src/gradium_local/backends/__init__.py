@@ -30,6 +30,7 @@ STT_BACKENDS: dict[str, str] = {
 TTS_BACKENDS: dict[str, str] = {
     "stub": "gradium_local.backends.stub:StubTtsBackend",
     "kokoro": "gradium_local.backends.kokoro:KokoroTtsBackend",
+    "kyutai": "gradium_local.backends.kyutai_tts:KyutaiTtsBackend",
 }
 
 DEFAULT_STT = "kyutai"

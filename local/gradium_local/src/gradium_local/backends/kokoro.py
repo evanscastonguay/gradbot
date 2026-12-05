@@ -22,10 +22,8 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import shutil
 import tempfile
-import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +38,8 @@ from .base import TtsBackend
 from .base import TtsChunk
 from .base import TtsStream
 from .base import TtsWord
+from .chunking import FIRST_CHUNK_WORDS
+from .chunking import ChunkedTtsStream
 
 log = logging.getLogger("gradium_local.kokoro")
 
@@ -53,29 +53,6 @@ WARMUP_TEXT = "Hello there, warming up."
 # espeak-ng keeps its data path in a fixed 160-byte buffer and silently
 # falls back to a bogus build path (then aborts) when it is longer.
 ESPEAK_MAX_PATH = 160
-
-# A boundary is punctuation followed by whitespace, i.e. confirmed by the
-# next word (so "3." then "5" is not a sentence end). Sentence ends always
-# split; clause marks only once the clause is long enough to sound natural.
-_BOUNDARY = re.compile(r"([.!?]+|[,;:])[\"')\]]*(?=\s)")
-MIN_CLAUSE_CHARS = 10
-# The first chunk of a stream is the reply's first audio: speak it at the
-# first boundary after at least FIRST_CHUNK_MIN_WORDS words, or after
-# FIRST_CHUNK_WORDS confirmed words, instead of waiting for a sentence
-# (which costs ~1 s of LLM tokens + synthesis). Shorter first chunks are a
-# blip of audio followed by a gap.
-# Default 3 (measured: 5 -> 3 words cut median end-of-speech -> first audio
-# from 1.97 s to 1.62 s with qwen2.5:3b); `GRADIUM_LOCAL_KOKORO_FIRST_WORDS`
-# overrides it. The minimum at a boundary is capped to it.
-FIRST_CHUNK_WORDS = 3
-FIRST_CHUNK_MIN_WORDS = 3
-# Later chunks wait for a sentence/clause, unless the audio produced so far
-# is about to run out: then the complete words buffered (at least
-# STARVING_MIN_WORDS) are spoken right away rather than leaving a gap.
-STARVING_LEAD_S = 0.5
-STARVING_MIN_WORDS = 3
-_WORD = re.compile(r"\S+(?=\s)")
-
 
 @dataclass(frozen=True)
 class Token:
@@ -133,7 +110,7 @@ def _timed_words(words: list[str], segment: Segment, dur: float) -> list[TtsWord
     return [TtsWord(w, i * per, (i + 1) * per) for i, w in enumerate(words)]
 
 
-class KokoroTtsStream(TtsStream):
+class KokoroTtsStream(ChunkedTtsStream):
     def __init__(
         self,
         synth: Synthesizer,
@@ -141,66 +118,9 @@ class KokoroTtsStream(TtsStream):
         idle_flush_s: float | None,
         first_words: int = FIRST_CHUNK_WORDS,
     ):
+        super().__init__(idle_flush_s, first_words)
         self._synth = synth
-        self._first_words = first_words
         self._voice = voice
-        self._buffer = ""
-        self._first = True
-        # Wall-clock time at which the audio produced so far ends, assuming
-        # playback starts when the first chunk is ready (real-time pacing).
-        self._audio_until: float | None = None
-        self.idle_flush_s = idle_flush_s
-
-    def push_text(self, text: str) -> Iterator[TtsChunk]:
-        self._buffer += text
-        if self._first:
-            cut = self._first_cut()
-        else:
-            cut = self._sentence_cut() or self._starving_cut()
-        if not cut:
-            return iter(())
-        text, self._buffer = self._buffer[:cut], self._buffer[cut:]
-        self._first = False
-        return self._speak(text)
-
-    def _sentence_cut(self) -> int:
-        cut = 0
-        for m in _BOUNDARY.finditer(self._buffer):
-            sentence_end = m.group(1)[0] in ".!?"
-            if sentence_end or len(self._buffer[cut : m.end()].strip()) >= (
-                MIN_CLAUSE_CHARS
-            ):
-                cut = m.end()
-        return cut
-
-    def _starving_cut(self) -> int:
-        if self._audio_until is None:
-            return 0
-        if time.monotonic() < self._audio_until - STARVING_LEAD_S:
-            return 0
-        words = list(_WORD.finditer(self._buffer))
-        return words[-1].end() if len(words) >= STARVING_MIN_WORDS else 0
-
-    def _first_cut(self) -> int:
-        words = list(_WORD.finditer(self._buffer))
-        cuts = [
-            m.end()
-            for m in _BOUNDARY.finditer(self._buffer)
-            if len(self._buffer[: m.end()].split())
-            >= min(FIRST_CHUNK_MIN_WORDS, self._first_words)
-        ]
-        if len(words) >= self._first_words:
-            cuts.append(words[self._first_words - 1].end())
-        return min(cuts, default=0)
-
-    def finish(self) -> Iterator[TtsChunk]:
-        text, self._buffer = self._buffer, ""
-        if text.strip():
-            self._first = False
-        return self._speak(text)
-
-    def flush_idle(self) -> Iterator[TtsChunk]:
-        return self.finish()
 
     def _speak(self, text: str) -> Iterator[TtsChunk]:
         words = text.split()
@@ -218,8 +138,7 @@ class KokoroTtsStream(TtsStream):
             cursor += len(seg_words)
             pcm = np.asarray(held.audio, dtype=np.float32).reshape(-1)
             dur = len(pcm) / KOKORO_RATE
-            now = time.monotonic()
-            self._audio_until = max(self._audio_until or now, now) + dur
+            self._produced(dur)
             yield TtsChunk(
                 pcm=pcm,
                 sample_rate=KOKORO_RATE,

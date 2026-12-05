@@ -84,3 +84,20 @@ def test_ports_can_be_moved_so_a_second_stack_can_run():
         "http://127.0.0.1:18765/api",
         "http://127.0.0.1:11436/v1",
     ]
+
+
+def test_kokoro_is_the_default_tts():
+    assert local_env({})["GRADIUM_LOCAL_TTS"] == "kokoro"
+
+
+def test_kyutai_tts_is_an_opt_in():
+    assert local_env({"LOCAL_TTS": "kyutai"})["GRADIUM_LOCAL_TTS"] == "kyutai"
+
+
+def test_setup_fetches_kyutai_tts_only_when_opted_in():
+    from localmode.config import tts_backends
+
+    assert tts_backends({}) == ["kokoro"]
+    assert tts_backends({"LOCAL_TTS": "kokoro"}) == ["kokoro"]
+    # Kokoro stays installed as the default even when Kyutai is selected.
+    assert tts_backends({"LOCAL_TTS": "kyutai"}) == ["kokoro", "kyutai"]

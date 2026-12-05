@@ -3,7 +3,7 @@
 The model itself is replaced by a fake synthesizer (the only boundary we
 fake): it returns a tone per word and misaki-style tokens with known
 timestamps, so buffering, word timings and Voice Mapping are checked fast.
-Real-model variants live in `test_kokoro_tts_slow.py`.
+Real-model variants live in `test_tts_backends_slow.py`.
 """
 
 import asyncio
