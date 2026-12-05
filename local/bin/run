@@ -1,0 +1,12 @@
+#!/bin/sh
+# Local Mode: start everything (works with Wi-Fi off after setup), warm it
+# up and print the demo URLs. Ctrl-C stops what this started.
+# Logic lives in local/localmode (stdlib-only Python); this is the entry point.
+set -eu
+LOCAL_DIR=$(cd "$(dirname "$0")/.." && pwd)
+PY="$LOCAL_DIR/gradium_local/.venv/bin/python"
+if [ ! -x "$PY" ]; then
+    echo "[run] Local Mode is not set up: run $LOCAL_DIR/bin/setup first (online)" >&2
+    exit 1
+fi
+PYTHONPATH="$LOCAL_DIR/localmode/src" exec "$PY" -m localmode.run "$@"
