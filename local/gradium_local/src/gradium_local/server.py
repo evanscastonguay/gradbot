@@ -240,7 +240,19 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
     pending: asyncio.Future | None = None  # in-flight client receive
     samples_sent = 0  # at 48 kHz; all times derive from this
 
-    async def emit(chunks) -> None:
+    async def emit(make_chunks, *args) -> None:
+        """Run a backend call and send its chunks. A backend failure is
+        reported as an error message; the stream (and its end_of_stream)
+        carries on, so gradbot's turn always completes."""
+        try:
+            await _emit(await _infer(backends, make_chunks, *args))
+        except WebSocketDisconnect:
+            raise
+        except Exception as e:
+            log.exception("TTS backend failed")
+            await _send_error(ws, f"TTS synthesis failed: {e}", ERR_INTERNAL)
+
+    async def _emit(chunks) -> None:
         nonlocal samples_sent
         while True:
             chunk = await _infer(backends, next, chunks, _DONE)
@@ -310,7 +322,7 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
                 done, _ = await asyncio.wait({pending}, timeout=idle_s)
                 if not done:
                     idle_armed = False
-                    await emit(await _infer(backends, stream.flush_idle))
+                    await emit(stream.flush_idle)
                     continue
             try:
                 msg = await pending
@@ -328,9 +340,9 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
                     await _send_error(ws, "'text' must be a string")
                     continue
                 idle_armed = True
-                await emit(await _infer(backends, stream.push_text, text))
+                await emit(stream.push_text, text)
             elif kind == "end_of_stream":
-                await emit(await _infer(backends, stream.finish))
+                await emit(stream.finish)
                 await _send(ws, {"type": "end_of_stream"})
                 await ws.close()
                 return

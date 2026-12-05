@@ -166,3 +166,64 @@ async def test_idle_text_is_spoken_without_waiting_for_end_of_stream(server, syn
     audio = [m for m in [first] + msgs if m["type"] == "audio"]
     for a, b in zip(audio, audio[1:]):
         assert b["start_s"] == pytest.approx(a["stop_s"])
+
+
+def word_times(msgs: list[dict]) -> list[tuple[str, float, float]]:
+    return [
+        (m["text"], round(m["start_s"], 4), round(m["stop_s"], 4))
+        for m in msgs
+        if m["type"] == "text"
+    ]
+
+
+async def test_word_timings_come_from_kokoro_timestamps(server):
+    # Fake: 0.1 s lead-in, 0.2 s per word, word sounds for 0.15 s and its
+    # punctuation for the remaining 0.05 s. Two chunks: 0.5 s, then 0.7 s.
+    async with connect(server.ws("speech/tts")) as ws:
+        msgs = await synthesize(ws, "Hello there, how are you?")
+    assert word_times(msgs) == [
+        ("Hello", 0.1, 0.25),
+        ("there,", 0.3, 0.5),
+        ("how", 0.6, 0.75),
+        ("are", 0.8, 0.95),
+        ("you?", 1.0, 1.2),
+    ]
+
+
+async def test_word_timings_spread_evenly_without_timestamps():
+    with kokoro_server(FakeSynthesizer(with_timestamps=False)) as srv:
+        async with connect(srv.ws("speech/tts")) as ws:
+            msgs = await synthesize(ws, "Hello there, how are you?")
+    assert word_times(msgs) == [
+        ("Hello", 0.0, 0.25),
+        ("there,", 0.25, 0.5),
+        ("how", 0.5, 0.7333),
+        ("are", 0.7333, 0.9667),
+        ("you?", 0.9667, 1.2),
+    ]
+
+
+@pytest.mark.parametrize(
+    "voice_id",
+    ["cLONiZ4hQ8VpQ4Sz", None, "no-such-voice"],
+    ids=["simple_chat-default", "null", "unknown"],
+)
+async def test_voice_mapping_picks_af_heart(server, synth, voice_id):
+    async with connect(server.ws("speech/tts")) as ws:
+        msgs = await synthesize(ws, "Hi.", voice_id=voice_id)
+    assert msgs[-1]["type"] == "end_of_stream"
+    assert synth.calls == [("Hi.", "af_heart")]
+
+
+class BrokenSynthesizer(FakeSynthesizer):
+    def synthesize(self, text: str, voice: str):
+        raise RuntimeError("model exploded")
+
+
+async def test_synthesis_failure_still_ends_the_stream():
+    with kokoro_server(BrokenSynthesizer()) as srv:
+        async with connect(srv.ws("speech/tts")) as ws:
+            msgs = await synthesize(ws, "Hello there.")
+    types = [m["type"] for m in msgs]
+    assert "error" in types
+    assert types[-1] == "end_of_stream"
