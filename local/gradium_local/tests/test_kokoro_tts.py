@@ -1,0 +1,120 @@
+"""Kokoro TTS backend through the `speech/tts` websocket protocol.
+
+The model itself is replaced by a fake synthesizer (the only boundary we
+fake): it returns a tone per word and misaki-style tokens with known
+timestamps, so buffering, word timings and Voice Mapping are checked fast.
+Real-model variants live in `test_kokoro_tts_slow.py`.
+"""
+
+import asyncio
+import base64
+import json
+
+import numpy as np
+import pytest
+
+from conftest import RunningServer
+from conftest import connect
+from conftest import recv_json
+from conftest import recv_until
+from conftest import tts_setup
+from gradium_local.backends import Backends
+from gradium_local.backends.kokoro import KokoroTtsBackend
+from gradium_local.backends.kokoro import Segment
+from gradium_local.backends.kokoro import Token
+from gradium_local.backends.stub import StubSttBackend
+from gradium_local.server import create_app
+
+TTS_RATE = 48_000
+KOKORO_RATE = 24_000
+WORD_S = 0.2  # fake audio per word
+LEAD_S = 0.1  # fake leading silence, like Kokoro's
+IDLE_S = 0.3
+
+
+class FakeSynthesizer:
+    """Stands in for Kokoro: tokens split off punctuation like misaki."""
+
+    def __init__(self, with_timestamps: bool = True):
+        self.with_timestamps = with_timestamps
+        self.calls: list[tuple[str, str]] = []
+
+    def warmup(self) -> None:
+        pass
+
+    def synthesize(self, text: str, voice: str):
+        self.calls.append((text, voice))
+        words = text.split()
+        tokens = []
+        for i, word in enumerate(words):
+            start = LEAD_S + i * WORD_S
+            core = word.rstrip(",.!?;:")
+            punct = word[len(core) :]
+            ws = "" if punct or i == len(words) - 1 else " "
+            tokens.append(Token(core, ws, start, start + WORD_S * 0.75))
+            if punct:
+                last = i == len(words) - 1
+                tokens.append(
+                    Token(
+                        punct,
+                        "" if last else " ",
+                        start + WORD_S * 0.75,
+                        start + WORD_S,
+                    )
+                )
+        n = int((LEAD_S + len(words) * WORD_S) * KOKORO_RATE)
+        t = np.arange(n) / KOKORO_RATE
+        audio = (0.2 * np.sin(2 * np.pi * 200 * t)).astype(np.float32)
+        yield Segment(
+            audio=audio,
+            graphemes=text,
+            tokens=tokens if self.with_timestamps else None,
+        )
+
+
+def kokoro_server(synth: FakeSynthesizer) -> RunningServer:
+    backend = KokoroTtsBackend(synthesizer=synth, idle_flush_s=IDLE_S)
+    return RunningServer(create_app(Backends(stt=StubSttBackend(), tts=backend)))
+
+
+@pytest.fixture
+def synth():
+    return FakeSynthesizer()
+
+
+@pytest.fixture
+def server(synth):
+    with kokoro_server(synth) as srv:
+        yield srv
+
+
+async def send_words(ws, text: str) -> None:
+    for i, word in enumerate(text.split()):
+        await ws.send(
+            json.dumps({"type": "text", "text": word if i == 0 else " " + word})
+        )
+
+
+async def synthesize(ws, text: str, voice_id="cLONiZ4hQ8VpQ4Sz") -> list[dict]:
+    await ws.send(tts_setup(voice_id))
+    assert (await recv_json(ws))["type"] == "ready"
+    await send_words(ws, text)
+    await ws.send(json.dumps({"type": "end_of_stream"}))
+    return await recv_until(ws, "end_of_stream")
+
+
+async def test_speaks_a_sentence_as_timed_48k_audio(server):
+    sentence = "Hello there, how can I help you today?"
+    async with connect(server.ws("speech/tts")) as ws:
+        msgs = await synthesize(ws, sentence)
+
+    assert msgs[-1]["type"] == "end_of_stream"
+    audio = [m for m in msgs if m["type"] == "audio"]
+    expected = 0.0
+    for chunk in audio:
+        n = len(base64.b64decode(chunk["audio"])) // 2
+        assert chunk["start_s"] == pytest.approx(expected, abs=1e-6)
+        assert chunk["stop_s"] - chunk["start_s"] == pytest.approx(n / TTS_RATE)
+        expected = chunk["stop_s"]
+    words = [m for m in msgs if m["type"] == "text"]
+    assert [w["text"] for w in words] == sentence.split()
