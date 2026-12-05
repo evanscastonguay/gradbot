@@ -9,6 +9,7 @@ only place torch/kokoro are imported.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Protocol
@@ -22,6 +23,12 @@ from .base import TtsStream
 from .base import TtsWord
 
 KOKORO_RATE = 24_000
+
+# A boundary is punctuation followed by whitespace, i.e. confirmed by the
+# next word (so "3." then "5" is not a sentence end). Sentence ends always
+# split; clause marks only once the clause is long enough to sound natural.
+_BOUNDARY = re.compile(r"([.!?]+|[,;:])[\"')\]]*(?=\s)")
+MIN_CLAUSE_CHARS = 10
 
 
 @dataclass(frozen=True)
@@ -88,7 +95,17 @@ class KokoroTtsStream(TtsStream):
 
     def push_text(self, text: str) -> Iterator[TtsChunk]:
         self._buffer += text
-        return iter(())
+        cut = 0
+        for m in _BOUNDARY.finditer(self._buffer):
+            sentence_end = m.group(1)[0] in ".!?"
+            if sentence_end or len(self._buffer[cut : m.end()].strip()) >= (
+                MIN_CLAUSE_CHARS
+            ):
+                cut = m.end()
+        if not cut:
+            return iter(())
+        text, self._buffer = self._buffer[:cut], self._buffer[cut:]
+        return self._speak(text)
 
     def finish(self) -> Iterator[TtsChunk]:
         text, self._buffer = self._buffer, ""

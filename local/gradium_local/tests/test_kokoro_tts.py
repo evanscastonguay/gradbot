@@ -118,3 +118,28 @@ async def test_speaks_a_sentence_as_timed_48k_audio(server):
         expected = chunk["stop_s"]
     words = [m for m in msgs if m["type"] == "text"]
     assert [w["text"] for w in words] == sentence.split()
+
+
+async def test_first_clause_is_spoken_before_end_of_stream(server, synth):
+    async with connect(server.ws("speech/tts")) as ws:
+        await ws.send(tts_setup())
+        await recv_json(ws)
+        # LLM-style word chunks; a boundary counts once the next word starts
+        # (so the "3." of "3.5" is not a sentence end).
+        await send_words(ws, "Hello there, how are")
+        first = await recv_json(ws)
+        assert first["type"] in ("text", "audio")
+        assert synth.calls == [("Hello there,", "af_heart")]
+
+        await ws.send(json.dumps({"type": "text", "text": " you? It costs 3."}))
+        await ws.send(json.dumps({"type": "text", "text": "5 dollars"}))
+        await ws.send(json.dumps({"type": "end_of_stream"}))
+        msgs = await recv_until(ws, "end_of_stream")
+
+    assert [text for text, _ in synth.calls] == [
+        "Hello there,",
+        "how are you?",
+        "It costs 3.5 dollars",
+    ]
+    words = [m["text"] for m in [first] + msgs if m["type"] == "text"]
+    assert words == "Hello there, how are you? It costs 3.5 dollars".split()
