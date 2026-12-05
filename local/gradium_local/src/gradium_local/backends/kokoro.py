@@ -88,10 +88,11 @@ def _timed_words(words: list[str], segment: Segment, dur: float) -> list[TtsWord
 
 
 class KokoroTtsStream(TtsStream):
-    def __init__(self, synth: Synthesizer, voice: str):
+    def __init__(self, synth: Synthesizer, voice: str, idle_flush_s: float | None):
         self._synth = synth
         self._voice = voice
         self._buffer = ""
+        self.idle_flush_s = idle_flush_s
 
     def push_text(self, text: str) -> Iterator[TtsChunk]:
         self._buffer += text
@@ -110,6 +111,9 @@ class KokoroTtsStream(TtsStream):
     def finish(self) -> Iterator[TtsChunk]:
         text, self._buffer = self._buffer, ""
         return self._speak(text)
+
+    def flush_idle(self) -> Iterator[TtsChunk]:
+        return self.finish()
 
     def _speak(self, text: str) -> Iterator[TtsChunk]:
         words = text.split()
@@ -150,4 +154,6 @@ class KokoroTtsBackend(TtsBackend):
         self._synth.warmup()
 
     def new_stream(self, voice_id: str | None) -> TtsStream:
-        return KokoroTtsStream(self._synth, kokoro_voice(voice_id))
+        return KokoroTtsStream(
+            self._synth, kokoro_voice(voice_id), self.idle_flush_s
+        )

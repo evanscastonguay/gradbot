@@ -237,6 +237,7 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
     await ws.accept()
     tts = backends.tts
     stream = None
+    pending: asyncio.Future | None = None  # in-flight client receive
     samples_sent = 0  # at 48 kHz; all times derive from this
 
     async def emit(chunks) -> None:
@@ -299,12 +300,25 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
                 "request_id": str(uuid.uuid4()),
             },
         )
+        idle_s = stream.idle_flush_s
+        idle_armed = False  # text arrived since the last idle flush
         while True:
+            if pending is None:
+                # Kept across idle timeouts so no message is ever lost.
+                pending = asyncio.ensure_future(_receive(ws))
+            if idle_s and idle_armed:
+                done, _ = await asyncio.wait({pending}, timeout=idle_s)
+                if not done:
+                    idle_armed = False
+                    await emit(await _infer(backends, stream.flush_idle))
+                    continue
             try:
-                msg = await _receive(ws)
+                msg = await pending
             except ProtocolError as e:
                 await _send_error(ws, str(e))
                 continue
+            finally:
+                pending = None
             if msg is None:
                 return
             kind = msg["type"]
@@ -313,6 +327,7 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
                 if not isinstance(text, str):
                     await _send_error(ws, "'text' must be a string")
                     continue
+                idle_armed = True
                 await emit(await _infer(backends, stream.push_text, text))
             elif kind == "end_of_stream":
                 await emit(await _infer(backends, stream.finish))
@@ -327,6 +342,8 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        if pending is not None:
+            pending.cancel()
         if stream is not None:
             stream.close()
 

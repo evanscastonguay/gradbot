@@ -121,6 +121,15 @@ class TtsStream(ABC):
     def finish(self) -> Iterator[TtsChunk]:
         """Client sent end_of_stream: synthesize whatever is buffered."""
 
+    # Optional idle flush: if set, and no client message arrives for this
+    # many seconds after some text, the server calls `flush_idle()` once.
+    # Lets a buffering backend speak a partial clause while the LLM stalls.
+    idle_flush_s: float | None = None
+
+    def flush_idle(self) -> Iterator[TtsChunk]:
+        """Synthesize whatever is buffered (text is still incoming)."""
+        return iter(())
+
     def close(self) -> None:  # noqa: B027 - optional hook
         """Release per-stream state."""
 

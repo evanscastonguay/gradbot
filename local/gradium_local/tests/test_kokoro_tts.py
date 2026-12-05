@@ -143,3 +143,26 @@ async def test_first_clause_is_spoken_before_end_of_stream(server, synth):
     ]
     words = [m["text"] for m in [first] + msgs if m["type"] == "text"]
     assert words == "Hello there, how are you? It costs 3.5 dollars".split()
+
+
+async def test_idle_text_is_spoken_without_waiting_for_end_of_stream(server, synth):
+    async with connect(server.ws("speech/tts")) as ws:
+        await ws.send(tts_setup())
+        await recv_json(ws)
+        await send_words(ws, "Let me check")  # e.g. LLM pauses for a tool call
+        loop = asyncio.get_running_loop()
+        sent = loop.time()
+        first = await recv_json(ws, timeout=3)
+        waited = loop.time() - sent
+        assert first["type"] in ("text", "audio")
+        assert IDLE_S * 0.8 <= waited < IDLE_S + 1.0
+        assert synth.calls == [("Let me check", "af_heart")]
+
+        await send_words(ws, " that.")
+        await ws.send(json.dumps({"type": "end_of_stream"}))
+        msgs = await recv_until(ws, "end_of_stream")
+
+    assert [text for text, _ in synth.calls] == ["Let me check", "that."]
+    audio = [m for m in [first] + msgs if m["type"] == "audio"]
+    for a, b in zip(audio, audio[1:]):
+        assert b["start_s"] == pytest.approx(a["stop_s"])
