@@ -4,7 +4,11 @@ version = "0.1.0"
 description = "Fake Gradium Server: Gradium STT/TTS websocket protocol backed by local Speech Backends"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "numpy==2.5.5",
+    "huggingface-hub==0.28.1",
+    "mlx==0.26.5",
+    "moshi-mlx==0.3.0",
+    "numpy==2.2.6",
+    "sentencepiece==0.2.0",
     "starlette==1.10.0",
     "uvicorn[standard]==0.55.0",
 ]
