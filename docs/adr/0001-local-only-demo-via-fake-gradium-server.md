@@ -45,3 +45,9 @@ Measured with `local/spike/stt_kyutai.py` on the 16 GB M1. The input was `local/
 - The Silero + `mlx-whisper` fallback was not measured, because Kyutai passed the bar.
 
 Decision: the STT Speech Backend is Kyutai `stt-1b-en_fr-candle`, quantized to 4 bits, with the MLX Mimi encoder. Keep `bits=8` as a config option if accuracy problems appear.
+
+## Addendum 2026-12-05: process exit crash with Kyutai STT + Kokoro (ticket 05)
+
+A process that has loaded both `sentencepiece` (Kyutai STT tokenizer) and spaCy (Kokoro's misaki G2P) dies with SIGBUS at interpreter exit: sentencepiece's static `absl::Flag` destructors write into a read-only page of its own `__DATA_CONST` segment. Minimal repro: `import sentencepiece, spacy; spacy.blank("en")` then exit (exit 138 and a macOS crash report). `sentencepiece` 0.2.1 crashes the same way; 0.1.99 has no Python 3.12 wheel and a source build failed, so 0.2.0 stays pinned.
+
+Decision: the Fake Gradium Server's CLI flushes its output and leaves with `os._exit` after a clean shutdown (including after uvicorn re-raises SIGINT/SIGTERM), so C++ static destructors never run. The same applies to `gradium-local --download` (setup) and to the test session when both libraries are loaded. Slow tests check exit code 0 and that no new crash report appears. Revisit when a fixed sentencepiece wheel ships.
