@@ -39,13 +39,13 @@ local/bin/setup
 Setup takes no flags and is safe to re-run. A partial or interrupted setup continues where it stopped, and a re-run with everything in place takes 1 to 2 minutes. It does the following:
 
 1. Checks prerequisites.
-2. Pulls `qwen2.5:3b` and the fallback `qwen3:8b` into Ollama. It starts a temporary `ollama serve` if none is running. Set `LOCAL_SKIP_FALLBACK_LLM=1` to skip `qwen3:8b` (saves 4.9 GB).
+2. Pulls `qwen2.5:3b` and the fallback `qwen3:8b` into Ollama, plus the model named by `LLM_MODEL` if you set one (`LLM_MODEL=qwen2.5:7b local/bin/setup` makes the 7B usable offline). It starts a temporary `ollama serve` if none is running. Set `LOCAL_SKIP_FALLBACK_LLM=1` to skip `qwen3:8b` (saves 4.9 GB).
 3. Creates the Fake Gradium Server environment (`local/gradium_local/.venv`, pinned lock).
 4. Downloads the speech weights into the Hugging Face cache (`kyutai/stt-1b-en_fr-candle` about 2.2 GB, `hexgrad/Kokoro-82M` about 0.3 GB), then checks them with the hubs set offline. With `LOCAL_TTS=kyutai local/bin/setup` it also downloads the opt-in Kyutai TTS (`kyutai/tts-1.6b-en_fr`, about 4.1 GB, plus the three mapped voice embeddings from `kyutai/tts-voices`); see [Opt-in: Kyutai TTS](#opt-in-kyutai-tts).
 5. Builds gradbot from this checkout into `demos/.venv`. The first build compiles the Rust code and takes a few minutes. Cargo output goes to `local/.cache/cargo-target`.
 6. Prints the disk space used per item.
 
-Measured sizes: qwen2.5 4.4 GB, qwen3 4.9 GB, Kyutai 2.2 GB, Kokoro 0.3 GB, gradium venv 1.0 GB, demos venv 0.14 GB, cargo target 0.6 GB.
+Measured sizes: qwen2.5:3b 1.8 GB (the optional qwen2.5:7b 4.4 GB), qwen3:8b 4.9 GB, Kyutai 2.2 GB, Kokoro 0.3 GB, gradium venv 1.0 GB, demos venv 0.14 GB, cargo target 0.6 GB.
 
 ## 3. Run (Wi-Fi may be off)
 
@@ -73,19 +73,19 @@ Expected end of the output:
 [run] logs: <repo>/local/logs/   Ctrl-C to stop
 ```
 
-**Ctrl-C** stops everything `run` started and nothing else. If Ollama was already running, it keeps running, but `run` unloads the demo model to free memory. If any child process dies, `run` prints an error, stops everything and exits with code 1.
+**Ctrl-C** stops everything `run` started and nothing else. If Ollama was already running, it keeps running with the demo model loaded: `run` only drops its own "keep loaded" pin, so Ollama's own keep-alive setting (5 min by default) then decides when the model is unloaded. An Ollama that `run` started is stopped, which frees the model. If any child process dies, `run` prints an error, stops everything and exits with code 1.
 
 Environment variables `run` honours:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LLM_MODEL` | `qwen2.5:3b` | Ollama model. `LLM_MODEL=qwen2.5:7b` gives smarter but ~1 s slower replies (pull it first). `LLM_MODEL=qwen3:8b local/bin/run` switches to the fallback, with thinking disabled automatically. |
+| `LLM_MODEL` | `qwen2.5:3b` | Ollama model. `LLM_MODEL=qwen2.5:7b` gives smarter but ~1 s slower replies (pull it first, offline-ready, with `LLM_MODEL=qwen2.5:7b local/bin/setup`). `LLM_MODEL=qwen3:8b local/bin/run` switches to the fallback, with thinking disabled automatically. |
 | `LOCAL_TTS` | `kokoro` | TTS Speech Backend. `LOCAL_TTS=kyutai local/bin/run` uses Kyutai TTS 1.6B (opt-in, set up with `LOCAL_TTS=kyutai local/bin/setup`; preflight fails with the missing files otherwise). Not real time on a 16 GB M1: see below. |
 | `LOCAL_GRADIUM_PORT`, `LOCAL_LAUNCHER_PORT`, `LOCAL_LLM_SHIM_PORT` | 8765, 8000, 11435 | Port overrides, for developers only. Do not use them to run a second stack on a 16 GB machine. |
 
 ### Opt-in: Kyutai TTS
 
-Kyutai TTS 1.6B (`kyutai/tts-1.6b-en_fr` on MLX) is a second TTS Speech Backend, under evaluation against Kokoro (spec: "Kyutai TTS evaluation (decision rule)"). Kokoro stays the default.
+Kyutai TTS 1.6B (`kyutai/tts-1.6b-en_fr` on MLX) is a second TTS Speech Backend, available as an opt-in. It was evaluated against Kokoro (spec: "Kyutai TTS evaluation (decision rule)") and **rejected as the default** on its standalone numbers: first audio 2.5–2.7 s per reply (above the 2.0 s budget for the whole turn) and a real-time factor of about 2 (slower than real time). That made the end-to-end A/B moot, so it was not run. Kokoro is the default.
 
 ```sh
 LOCAL_TTS=kyutai local/bin/setup   # once, online: also fetches ~4.1 GB
@@ -114,7 +114,7 @@ The voice picker lists the offline voices from the Voice Mapping. Skyler (Kokoro
 3. **Barge-in.** Ask for something long ("Tell me a story about a dragon"). While it is speaking, interrupt with "Wait, make it about a cat instead." The audio should fade out promptly and the assistant should continue from what it actually said.
 4. **Silence.** Say nothing. After about 5 s of silence (gradbot's default silence timeout) the assistant gently re-engages.
 
-Avoid off-topic "trick" questions like the weather. `qwen2.5:7b` sometimes answers them with the prompt's example excuse "Sorry, there's some noise on my end…". That is the model, not the pipeline (see [Known limitations](#known-limitations)).
+Avoid off-topic "trick" questions like the weather. The LLM sometimes answers them with the prompt's example excuse "Sorry, there's some noise on my end…" (measured with `qwen2.5:7b`; the default `qwen2.5:3b` has not been measured for this). That is the model, not the pipeline (see [Known limitations](#known-limitations)).
 
 ### fantasy_shop: http://127.0.0.1:8000/fantasy_shop/
 
@@ -191,7 +191,7 @@ On a 16 GB machine, run **one** Local Mode stack at a time. `qwen2.5:3b` (1.9 GB
 
 - Check that no other `run` or `gradium-local` is running: `pgrep -fl gradium-local`.
 - Check what Ollama has loaded: `ollama ps`. Only the demo model should be listed.
-- Do not start a second `run` with port overrides beside a live demo. When it exits, it unloads the shared Ollama model from the live demo.
+- Do not start a second `run` with port overrides beside a live demo. Both stacks share one Ollama, and the second stack's models push the machine into swap.
 
 ## Licences and attributions
 
@@ -215,14 +215,16 @@ Opt-in Kyutai TTS (`LOCAL_TTS=kyutai`) adds:
 
 The `expresso/` and `ears/` voices in `kyutai/tts-voices` are CC-BY-NC 4.0 (non-commercial) and are deliberately not used.
 
-When showing the demo publicly, credit them, for example on a closing slide: "Speech recognition: Kyutai STT (CC-BY 4.0). Speech synthesis: Kokoro-82M (Apache 2.0). Language model: Qwen2.5 (Apache 2.0)." With `LOCAL_TTS=kyutai`, credit "Speech synthesis: Kyutai TTS 1.6B (CC-BY 4.0), voices from the VCTK corpus (CC-BY 4.0)" instead.
+When showing the demo publicly, credit them, for example on a closing slide: "Speech recognition: Kyutai STT (CC-BY 4.0). Speech synthesis: Kokoro-82M (Apache 2.0). Language model: Qwen2.5 3B Instruct (Qwen Research License)." Credit the LLM actually used: with `LLM_MODEL=qwen2.5:7b`, "Qwen2.5 7B Instruct (Apache 2.0)"; with `LLM_MODEL=qwen3:8b`, "Qwen3 8B (Apache 2.0)". With `LOCAL_TTS=kyutai`, credit "Speech synthesis: Kyutai TTS 1.6B (CC-BY 4.0), voices from the VCTK corpus (CC-BY 4.0)" instead of Kokoro.
+
+The default `qwen2.5:3b` is under the Qwen Research License, which allows non-commercial research use only. For a commercial or sales setting, use `LLM_MODEL=qwen2.5:7b` or `qwen3:8b` (both Apache 2.0).
 
 gradbot itself is dual-licensed MIT / Apache 2.0 (`LICENSE-MIT`, `LICENSE-APACHE`).
 
 ## Known limitations
 
 - **fantasy_shop tool-call reliability.** In ticket 06, five scripted sword purchases with `qwen2.5:7b` succeeded **0/5**. The attendant acts out calling the manager but called `call_manager` in only 1 of 5 runs. The spec's bar is at least 4 out of 5. The fallback `LLM_MODEL=qwen3:8b` (thinking off) is prepared but **pending**: it has not been measured yet, and `qwen2.5:3b` (now the default, for latency) has not been measured on purchases either. On stage, expect to ask for the manager more than once.
-- **"Noise on my end" replies come from the model.** `qwen2.5:7b` answers some off-topic questions with the system prompt's example excuse ("Sorry, there's some noise on my end…") even when the transcript is exact: 30–40 % of samples for a weather question when the request is replayed, and 0–2 in 6 live. It is not a pipeline fault, and Local Mode cannot fix it without changing the demos' prompts, which are out of scope.
+- **"Noise on my end" replies come from the model.** The LLM answers some off-topic questions with the system prompt's example excuse ("Sorry, there's some noise on my end…") even when the transcript is exact. Measured with `qwen2.5:7b` (ticket 06): 30–40 % of samples for a weather question when the request is replayed, and 0–2 in 6 live. The default `qwen2.5:3b` has not been measured for this; expect the same kind of behaviour. It is not a pipeline fault, and Local Mode cannot fix it without changing the demos' prompts, which are out of scope.
 - **Latency (end of speech to first reply audio).** Measured:
   - 2.3–2.5 s on an idle machine before the LLM shim existed (ticket 05, 3 runs).
   - Median 2.54 s with the shim, but with a second stack running and swap full (ticket 06, 6 runs). Without the shim, that median was 3.01 s.
