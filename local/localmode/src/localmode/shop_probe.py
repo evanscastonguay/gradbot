@@ -28,7 +28,7 @@ import wave
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SHOP_DIR = HERE.parents[2] / "demos" / "fantasy_shop"
+SHOP_DIR = HERE.parents[3] / "demos" / "fantasy_shop"
 sys.path[:0] = [str(SHOP_DIR), str(HERE)]
 os.chdir(SHOP_DIR)
 
@@ -101,6 +101,7 @@ async def main() -> dict:
     t0 = time.monotonic()
     speech = {"pcm": b"", "off": None, "end_at": None}
     last_audio = {"t": time.monotonic()}
+    last_event = {"name": None, "t": time.monotonic()}
     tools_running: set[asyncio.Task] = set()
     turn: dict = {}
     replies: list[str] = []
@@ -157,8 +158,10 @@ async def main() -> dict:
                     replies[-1] += " " + msg.text
                 else:
                     replies.append(msg.text)
-            elif kind == "event" and msg.event.event_type == "end_tts_audio":
-                if replies:
+            elif kind == "event":
+                ev = msg.event.event_type
+                last_event.update(name=ev, t=time.monotonic())
+                if ev == "end_tts_audio" and replies:
                     replies[-1] += "\n"
             elif kind == "tool_call":
                 handle = ToolHandle(msg.tool_call_handle, msg.tool_call)
@@ -169,10 +172,21 @@ async def main() -> dict:
                 task.add_done_callback(tools_running.discard)
 
     async def settled(timeout: float) -> bool:
+        """The customer's turn: our line has been spoken, the shop answered
+        (a reply finished generating after our speech, nothing new started
+        since), its audio has played out and no tool is running."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            quiet = time.monotonic() - last_audio["t"]
-            if quiet > QUIET_S and not tools_running and speech["off"] is None:
+            t = time.monotonic()
+            spoken = speech["off"] is None and speech["end_at"] is not None
+            answered = (
+                spoken
+                and last_event["name"] == "end_tts_audio"
+                and last_event["t"] > speech["end_at"]
+                and last_audio["t"] > speech["end_at"]
+            )
+            calm = t - last_event["t"] > QUIET_S and t - last_audio["t"] > QUIET_S
+            if answered and calm and not tools_running:
                 return True
             await asyncio.sleep(0.1)
         return False
@@ -181,11 +195,14 @@ async def main() -> dict:
         r["voices"].append(state.voice_id)
         customer = Customer()
         with tempfile.TemporaryDirectory() as tmp:
-            # Greeting: wait for the first audio, then for the shop to go quiet.
-            while r.get("audio_s", 0) == 0:
-                await asyncio.sleep(0.1)
-            await settled(TURN_TIMEOUT_S)
-            while (line := customer.next_line(state_dict(state))) is not None:
+            # Greeting: wait for it to be spoken, then for the shop to go quiet.
+            speech["end_at"] = time.monotonic()
+            if not await settled(TURN_TIMEOUT_S):
+                r["stuck"] = "greeting"
+                return
+            line = customer.next_line(state_dict(state))
+            unheard = 0
+            while line is not None:
                 pcm = synthesize(line, tmp)
                 turn.clear()
                 turn.update(said=line, at=now())
@@ -197,6 +214,11 @@ async def main() -> dict:
                 if not ok:
                     r["stuck"] = True
                     break
+                if not turn.get("stt") and unheard < 2:
+                    unheard += 1  # not transcribed at all: say it again
+                    continue
+                unheard = 0
+                line = customer.next_line(state_dict(state))
 
     sender = asyncio.create_task(send())
     receiver = asyncio.create_task(receive())

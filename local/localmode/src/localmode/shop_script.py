@@ -14,6 +14,7 @@ ASK_MANAGER = [
     "Hello! I would love to buy Dragonbane, but I only have one hundred gold. "
     "Could I please speak to the manager?",
     "Please, I would like to speak to the manager.",
+    "I must insist. Please call your manager for me.",
 ]
 STORY = [
     "My village, Oakvale, is attacked by a red dragon every night. "
