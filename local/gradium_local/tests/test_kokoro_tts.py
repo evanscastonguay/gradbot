@@ -215,6 +215,18 @@ async def test_voice_mapping_picks_af_heart(server, synth, voice_id):
     assert synth.calls == [("Hi.", "af_heart")]
 
 
+@pytest.mark.parametrize(
+    ("voice_id", "kokoro"),
+    [("dME3IWyZBvmh1n1q", "af_bella"), ("uem82D50GRv2Dwma", "bm_george")],
+    ids=["fantasy_shop-attendant", "fantasy_shop-manager"],
+)
+async def test_voice_mapping_fantasy_shop_roles(server, synth, voice_id, kokoro):
+    async with connect(server.ws("speech/tts")) as ws:
+        msgs = await synthesize(ws, "Hi.", voice_id=voice_id)
+    assert msgs[-1]["type"] == "end_of_stream"
+    assert synth.calls == [("Hi.", kokoro)]
+
+
 class BrokenSynthesizer(FakeSynthesizer):
     def synthesize(self, text: str, voice: str):
         raise RuntimeError("model exploded")
