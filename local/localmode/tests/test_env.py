@@ -45,3 +45,21 @@ def test_does_not_mutate_input():
     src = {"LLM_MODEL": "x"}
     local_env(src)
     assert src == {"LLM_MODEL": "x"}
+
+
+def test_ports_can_be_moved_so_a_second_stack_can_run():
+    import subprocess
+    import sys
+
+    code = (
+        "from localmode import config as c; "
+        "print(c.GRADIUM_PORT, c.LAUNCHER_PORT, c.local_env({})['GRADIUM_BASE_URL'])"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={"LOCAL_GRADIUM_PORT": "18765", "LOCAL_LAUNCHER_PORT": "18000"},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert out == ["18765", "18000", "http://127.0.0.1:18765/api"]

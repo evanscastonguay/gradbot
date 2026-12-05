@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -14,8 +15,9 @@ CARGO_TARGET_DIR = LOCAL / ".cache" / "cargo-target"
 
 HOST = "127.0.0.1"
 OLLAMA_PORT = 11434
-GRADIUM_PORT = 8765
-LAUNCHER_PORT = 8000
+# Overridable so a second (developer) stack can run beside a live demo.
+GRADIUM_PORT = int(os.environ.get("LOCAL_GRADIUM_PORT") or 8765)
+LAUNCHER_PORT = int(os.environ.get("LOCAL_LAUNCHER_PORT") or 8000)
 
 OLLAMA_URL = f"http://{HOST}:{OLLAMA_PORT}"
 GRADIUM_URL = f"http://{HOST}:{GRADIUM_PORT}"
