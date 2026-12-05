@@ -15,6 +15,7 @@ import re
 import uuid
 
 import numpy as np
+from starlette.responses import JSONResponse
 from starlette.websockets import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
@@ -363,5 +364,15 @@ def create_app(backends: Backends):
                 await handle_tts(ws, backends)
             else:
                 await ws.close(code=4404)
+        elif scope["type"] == "http":
+            if path.endswith("/health"):
+                status, body = 200, {
+                    "status": "ok",
+                    "stt": backends.stt.name,
+                    "tts": backends.tts.name,
+                }
+            else:
+                status, body = 404, {"error": "not found"}
+            await JSONResponse(body, status_code=status)(scope, receive, send)
 
     return app
