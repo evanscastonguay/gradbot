@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sys
 import time
 
 import uvicorn
@@ -18,6 +19,7 @@ import uvicorn
 from .backends import STT_BACKENDS
 from .backends import TTS_BACKENDS
 from .backends import load_backends
+from .backends.base import BackendLoadError
 from .server import create_app
 
 log = logging.getLogger("gradium_local")
@@ -52,7 +54,10 @@ def main(argv: list[str] | None = None) -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     t0 = time.monotonic()
-    backends = load_backends({"stt": args.stt, "tts": args.tts})
+    try:
+        backends = load_backends({"stt": args.stt, "tts": args.tts})
+    except BackendLoadError as e:
+        sys.exit(f"gradium-local: {e}")
     log.info("loaded stt=%s tts=%s", backends.stt.name, backends.tts.name)
     backends.warmup()
     log.info("warm-up done in %.1fs", time.monotonic() - t0)

@@ -25,6 +25,7 @@ from .base import TtsBackend
 
 STT_BACKENDS: dict[str, str] = {
     "stub": "gradium_local.backends.stub:StubSttBackend",
+    "kyutai": "gradium_local.backends.kyutai_stt:KyutaiSttBackend",
 }
 TTS_BACKENDS: dict[str, str] = {
     "stub": "gradium_local.backends.stub:StubTtsBackend",
