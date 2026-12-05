@@ -3,6 +3,12 @@
 # Logic lives in local/localmode (stdlib-only Python); this is the entry point.
 set -eu
 LOCAL_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# Personal settings (gitignored), e.g. Cerence Mode: see local/local.env.example.
+if [ -f "$LOCAL_DIR/local.env" ]; then
+    set -a
+    . "$LOCAL_DIR/local.env"
+    set +a
+fi
 if ! command -v uv >/dev/null 2>&1; then
     echo "[setup] uv not found: install it with 'brew install uv' (https://docs.astral.sh/uv/)" >&2
     exit 1

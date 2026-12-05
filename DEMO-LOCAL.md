@@ -114,6 +114,8 @@ LOCAL_STT=cerence local/bin/run          # Cerence ASR + Kokoro
 LOCAL_TTS=cerence local/bin/run          # Kyutai STT + Cerence TTS
 ```
 
+To keep these settings, copy `local/local.env.example` to `local/local.env` (gitignored, keep it `chmod 600`) and fill in the credentials. `local/bin/setup` and `local/bin/run` load it, so plain `local/bin/setup` / `local/bin/run` then start Cerence Mode. Values set in your shell still win (`LOCAL_SPEECH=kyutai local/bin/run` for the offline stack). Remove or rename the file to go back to Local Mode.
+
 How it works (`local/gradium_local/src/gradium_local/backends/cerence_*.py`):
 - **ASR**: Cerence gives the words; a local Kyutai STT runs alongside only for the inactivity probability, so end of turn and barge-in behave as in Local Mode. The first word of each utterance comes from Cerence's partial result (fast barge-in); the rest from its final result (Cerence revises partial words a lot). End of turn is held until Cerence has finalized what the user said.
 - **TTS**: every voice id speaks with one Cerence voice, `jenna_genai_polyglot` (the voice picker shows "Jenna (Cerence)"). Word timings come from Cerence's word markers.

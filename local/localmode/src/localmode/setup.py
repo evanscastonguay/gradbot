@@ -205,7 +205,12 @@ def main() -> None:
         free_before,
         HF_REPOS + (KYUTAI_TTS_REPOS if "kyutai" in tts else ()),
     )
-    print(f"\n[setup] done. Start the demo (Wi-Fi may be off) with: {LOCAL}/bin/run")
+    network = (
+        "Cerence Mode: needs the Cerence VPN"
+        if uses_cerence(os.environ)
+        else "Wi-Fi may be off"
+    )
+    print(f"\n[setup] done. Start the demo ({network}) with: {LOCAL}/bin/run")
 
 
 if __name__ == "__main__":

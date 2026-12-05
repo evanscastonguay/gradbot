@@ -4,6 +4,12 @@
 # Logic lives in local/localmode (stdlib-only Python); this is the entry point.
 set -eu
 LOCAL_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# Personal settings (gitignored), e.g. Cerence Mode: see local/local.env.example.
+if [ -f "$LOCAL_DIR/local.env" ]; then
+    set -a
+    . "$LOCAL_DIR/local.env"
+    set +a
+fi
 PY="$LOCAL_DIR/gradium_local/.venv/bin/python"
 if [ ! -x "$PY" ]; then
     echo "[run] Local Mode is not set up: run $LOCAL_DIR/bin/setup first (online)" >&2
