@@ -6,7 +6,7 @@ imports (mlx, torch...) belong inside that module, which is imported only
 when the backend is selected.
 
 Selection: `GRADIUM_LOCAL_STT` / `GRADIUM_LOCAL_TTS` env vars (or the
-`selection` argument), default "stub".
+`selection` argument); default "kyutai" for STT, "kokoro" for TTS.
 """
 
 from __future__ import annotations
@@ -29,10 +29,11 @@ STT_BACKENDS: dict[str, str] = {
 }
 TTS_BACKENDS: dict[str, str] = {
     "stub": "gradium_local.backends.stub:StubTtsBackend",
+    "kokoro": "gradium_local.backends.kokoro:KokoroTtsBackend",
 }
 
-DEFAULT_STT = "stub"
-DEFAULT_TTS = "stub"
+DEFAULT_STT = "kyutai"
+DEFAULT_TTS = "kokoro"
 
 T = TypeVar("T")
 

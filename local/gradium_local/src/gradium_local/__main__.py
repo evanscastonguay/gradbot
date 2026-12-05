@@ -1,6 +1,6 @@
 """Run the Fake Gradium Server.
 
-    uv run gradium-local [--host 127.0.0.1] [--port 8765] [--stt stub] [--tts stub]
+    uv run gradium-local [--host 127.0.0.1] [--port 8765] [--stt kyutai] [--tts kokoro]
 
 Backends are loaded and warmed up once, before the port opens, so a 200
 from /health means the server is ready for a demo.
@@ -16,6 +16,8 @@ import time
 
 import uvicorn
 
+from .backends import DEFAULT_STT
+from .backends import DEFAULT_TTS
 from .backends import STT_BACKENDS
 from .backends import TTS_BACKENDS
 from .backends import load_backends
@@ -35,13 +37,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--stt",
         choices=sorted(STT_BACKENDS),
         default=None,
-        help="STT backend (default: $GRADIUM_LOCAL_STT or stub)",
+        help=f"STT backend (default: $GRADIUM_LOCAL_STT or {DEFAULT_STT})",
     )
     p.add_argument(
         "--tts",
         choices=sorted(TTS_BACKENDS),
         default=None,
-        help="TTS backend (default: $GRADIUM_LOCAL_TTS or stub)",
+        help=f"TTS backend (default: $GRADIUM_LOCAL_TTS or {DEFAULT_TTS})",
     )
     p.add_argument("--log-level", default="info")
     return p.parse_args(argv)

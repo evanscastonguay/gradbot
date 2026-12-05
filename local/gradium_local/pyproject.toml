@@ -4,11 +4,20 @@ version = "0.1.0"
 description = "Fake Gradium Server: Gradium STT/TTS websocket protocol backed by local Speech Backends"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "huggingface-hub==0.28.1",
-    "mlx==0.26.5",
+    # Kokoro TTS (default TTS backend). kokoro/misaki cap Python at <3.13.
+    "kokoro==0.9.4",
+    "misaki[en]==0.9.4",
+    "torch==2.15.0",
+    # misaki downloads this spaCy model at runtime if missing; pin it so
+    # Local Mode never needs the network after setup.
+    "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+    # Kyutai STT (MLX). moshi-mlx 0.3.0 caps numpy<2.3, huggingface-hub<0.29
+    # and mlx<0.27, which also bounds transformers (kokoro) to 4.x.
     "moshi-mlx==0.3.0",
-    "numpy==2.2.6",
+    "mlx==0.26.5",
     "sentencepiece==0.2.0",
+    "huggingface-hub==0.28.1",
+    "numpy==2.2.6",
     "starlette==1.10.0",
     "uvicorn[standard]==0.55.0",
 ]

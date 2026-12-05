@@ -237,9 +237,22 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
     await ws.accept()
     tts = backends.tts
     stream = None
+    pending: asyncio.Future | None = None  # in-flight client receive
     samples_sent = 0  # at 48 kHz; all times derive from this
 
-    async def emit(chunks) -> None:
+    async def emit(make_chunks, *args) -> None:
+        """Run a backend call and send its chunks. A backend failure is
+        reported as an error message; the stream (and its end_of_stream)
+        carries on, so gradbot's turn always completes."""
+        try:
+            await _emit(await _infer(backends, make_chunks, *args))
+        except WebSocketDisconnect:
+            raise
+        except Exception as e:
+            log.exception("TTS backend failed")
+            await _send_error(ws, f"TTS synthesis failed: {e}", ERR_INTERNAL)
+
+    async def _emit(chunks) -> None:
         nonlocal samples_sent
         while True:
             chunk = await _infer(backends, next, chunks, _DONE)
@@ -299,12 +312,25 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
                 "request_id": str(uuid.uuid4()),
             },
         )
+        idle_s = stream.idle_flush_s
+        idle_armed = False  # text arrived since the last idle flush
         while True:
+            if pending is None:
+                # Kept across idle timeouts so no message is ever lost.
+                pending = asyncio.ensure_future(_receive(ws))
+            if idle_s and idle_armed:
+                done, _ = await asyncio.wait({pending}, timeout=idle_s)
+                if not done:
+                    idle_armed = False
+                    await emit(stream.flush_idle)
+                    continue
             try:
-                msg = await _receive(ws)
+                msg = await pending
             except ProtocolError as e:
                 await _send_error(ws, str(e))
                 continue
+            finally:
+                pending = None
             if msg is None:
                 return
             kind = msg["type"]
@@ -313,9 +339,10 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
                 if not isinstance(text, str):
                     await _send_error(ws, "'text' must be a string")
                     continue
-                await emit(await _infer(backends, stream.push_text, text))
+                idle_armed = True
+                await emit(stream.push_text, text)
             elif kind == "end_of_stream":
-                await emit(await _infer(backends, stream.finish))
+                await emit(stream.finish)
                 await _send(ws, {"type": "end_of_stream"})
                 await ws.close()
                 return
@@ -327,6 +354,8 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        if pending is not None:
+            pending.cancel()
         if stream is not None:
             stream.close()
 
