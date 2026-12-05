@@ -53,9 +53,8 @@ class StubSttStream(SttStream):
         rms = float(np.sqrt(np.mean(np.square(frame)))) if len(frame) else 0.0
         if rms > RMS_THRESHOLD:
             out = []
-            if (
-                self._speech_frames % FRAMES_PER_WORD == 0
-                and self._next_word < len(self._words)
+            if self._speech_frames % FRAMES_PER_WORD == 0 and self._next_word < len(
+                self._words
             ):
                 out.append(SttWord(self._words[self._next_word], t))
                 self._next_word += 1

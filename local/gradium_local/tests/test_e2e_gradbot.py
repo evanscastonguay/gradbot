@@ -18,6 +18,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+
 from conftest import RunningServer
 from conftest import free_port
 from e2e.stub_llm import TOOL_NAME
@@ -46,8 +47,19 @@ GRADBOT_PY = gradbot_python()
 def fake_gradium_cli():
     port = free_port()
     proc = subprocess.Popen(
-        [sys.executable, "-m", "gradium_local", "--port", str(port),
-         "--stt", "stub", "--tts", "stub", "--log-level", "warning"],
+        [
+            sys.executable,
+            "-m",
+            "gradium_local",
+            "--port",
+            str(port),
+            "--stt",
+            "stub",
+            "--tts",
+            "stub",
+            "--log-level",
+            "warning",
+        ],
     )
     try:
         deadline = time.monotonic() + 15
@@ -87,9 +99,7 @@ def test_gradbot_completes_a_turn_with_a_tool_call(fake_gradium_cli):
             text=True,
             timeout=90,
         )
-    lines = [
-        ln for ln in proc.stdout.splitlines() if ln.startswith("E2E_SUMMARY ")
-    ]
+    lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("E2E_SUMMARY ")]
     assert proc.returncode == 0 and lines, proc.stderr[-4000:]
     summary = json.loads(lines[-1].removeprefix("E2E_SUMMARY "))
     context = json.dumps(summary, indent=1) + "\n" + proc.stderr[-3000:]
@@ -98,7 +108,9 @@ def test_gradbot_completes_a_turn_with_a_tool_call(fake_gradium_cli):
     assert "help" in " ".join(summary["stt_text"]).lower(), context
     # ...and were pushed to the LLM, which asked for a tool call...
     user_msgs = [
-        m for r in llm_app.state.requests for m in r["messages"]
+        m
+        for r in llm_app.state.requests
+        for m in r["messages"]
         if m.get("role") == "user"
     ]
     assert user_msgs, context

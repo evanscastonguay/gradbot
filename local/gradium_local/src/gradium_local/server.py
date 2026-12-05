@@ -188,9 +188,7 @@ async def handle_stt(ws: WebSocket, backends: Backends) -> None:
                     )
                     await run_step(frame)
             elif kind == "flush":
-                await _send(
-                    ws, {"type": "flushed", "flush_id": msg.get("flush_id", 0)}
-                )
+                await _send(ws, {"type": "flushed", "flush_id": msg.get("flush_id", 0)})
             elif kind == "end_of_stream":
                 if len(pending):
                     frame = np.zeros(stt.frame_size, dtype=np.float32)
@@ -366,11 +364,14 @@ def create_app(backends: Backends):
                 await ws.close(code=4404)
         elif scope["type"] == "http":
             if path.endswith("/health"):
-                status, body = 200, {
-                    "status": "ok",
-                    "stt": backends.stt.name,
-                    "tts": backends.tts.name,
-                }
+                status, body = (
+                    200,
+                    {
+                        "status": "ok",
+                        "stt": backends.stt.name,
+                        "tts": backends.tts.name,
+                    },
+                )
             else:
                 status, body = 404, {"error": "not found"}
             await JSONResponse(body, status_code=status)(scope, receive, send)

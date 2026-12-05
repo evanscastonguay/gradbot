@@ -6,6 +6,7 @@ import json
 import httpx
 import pytest
 import websockets
+
 from conftest import audio_msg
 from conftest import connect
 from conftest import recv_json
@@ -45,9 +46,7 @@ async def test_any_or_no_api_key_is_accepted(server, endpoint, setup):
         json.dumps({"type": "audio", "audio": "%%% not base64 %%%"}),
     ],
 )
-async def test_malformed_stt_message_yields_error_and_stream_survives(
-    server, bad
-):
+async def test_malformed_stt_message_yields_error_and_stream_survives(server, bad):
     async with connect(server.ws("speech/asr")) as ws:
         await ws.send(stt_setup())
         await recv_json(ws)
@@ -60,9 +59,7 @@ async def test_malformed_stt_message_yields_error_and_stream_survives(
         assert (await recv_json(ws))["type"] == "step"
 
 
-@pytest.mark.parametrize(
-    "bad", ["{oops", json.dumps({"type": "text", "text": 42})]
-)
+@pytest.mark.parametrize("bad", ["{oops", json.dumps({"type": "text", "text": 42})])
 async def test_malformed_tts_message_yields_error(server, bad):
     async with connect(server.ws("speech/tts")) as ws:
         await ws.send(tts_setup())

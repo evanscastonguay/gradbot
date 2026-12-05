@@ -4,6 +4,7 @@ import json
 
 import numpy as np
 import pytest
+
 from conftest import audio_msg
 from conftest import connect
 from conftest import frames
@@ -29,9 +30,7 @@ async def stream_utterance(ws, pcm) -> list[dict]:
 
 
 def utterance_then_silence():
-    return np.concatenate(
-        [speech_like(UTTERANCE_S), silence(TRAILING_SILENCE_S)]
-    )
+    return np.concatenate([speech_like(UTTERANCE_S), silence(TRAILING_SILENCE_S)])
 
 
 async def test_ready_is_first_message(server):

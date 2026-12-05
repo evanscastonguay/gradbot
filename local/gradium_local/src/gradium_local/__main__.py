@@ -29,10 +29,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--port", type=int, default=int(os.environ.get("GRADIUM_LOCAL_PORT", "8765"))
     )
-    p.add_argument("--stt", choices=sorted(STT_BACKENDS), default=None,
-                   help="STT backend (default: $GRADIUM_LOCAL_STT or stub)")
-    p.add_argument("--tts", choices=sorted(TTS_BACKENDS), default=None,
-                   help="TTS backend (default: $GRADIUM_LOCAL_TTS or stub)")
+    p.add_argument(
+        "--stt",
+        choices=sorted(STT_BACKENDS),
+        default=None,
+        help="STT backend (default: $GRADIUM_LOCAL_STT or stub)",
+    )
+    p.add_argument(
+        "--tts",
+        choices=sorted(TTS_BACKENDS),
+        default=None,
+        help="TTS backend (default: $GRADIUM_LOCAL_TTS or stub)",
+    )
     p.add_argument("--log-level", default="info")
     return p.parse_args(argv)
 

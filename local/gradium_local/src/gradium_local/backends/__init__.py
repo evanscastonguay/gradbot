@@ -69,12 +69,8 @@ def _instantiate(registry: dict[str, str], name: str, kind: str):
 
 def load_backends(selection: dict[str, str] | None = None) -> Backends:
     selection = selection or {}
-    stt_name = selection.get("stt") or os.environ.get(
-        "GRADIUM_LOCAL_STT", DEFAULT_STT
-    )
-    tts_name = selection.get("tts") or os.environ.get(
-        "GRADIUM_LOCAL_TTS", DEFAULT_TTS
-    )
+    stt_name = selection.get("stt") or os.environ.get("GRADIUM_LOCAL_STT", DEFAULT_STT)
+    tts_name = selection.get("tts") or os.environ.get("GRADIUM_LOCAL_TTS", DEFAULT_TTS)
     return Backends(
         stt=_instantiate(STT_BACKENDS, stt_name, "STT"),
         tts=_instantiate(TTS_BACKENDS, tts_name, "TTS"),

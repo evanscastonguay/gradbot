@@ -32,3 +32,13 @@ dev = [
     "pytest-asyncio==1.5.0",
     "websockets==17.4",
 ]
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.ruff.lint.isort]
+force-single-line = true
+known-first-party = ["gradium_local", "conftest", "e2e"]

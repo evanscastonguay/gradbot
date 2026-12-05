@@ -80,7 +80,8 @@ def create_stub_llm():
         return StreamingResponse(events, media_type="text/event-stream")
 
     async def models(request: Request):
-        return JSONResponse({"object": "list", "data": [{"id": "stub", "object": "model"}]})
+        data = [{"id": "stub", "object": "model"}]
+        return JSONResponse({"object": "list", "data": data})
 
     app = Starlette(
         routes=[

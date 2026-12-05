@@ -4,6 +4,7 @@ import base64
 import json
 
 import pytest
+
 from conftest import connect
 from conftest import recv_json
 from conftest import recv_until
