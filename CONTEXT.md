@@ -13,3 +13,5 @@ Shared vocabulary for gradbot and its Local Mode. Use these terms in code, docs 
 - **Local Mode** — running a demo with the Fake Gradium Server, local Speech Backends and a local LLM (Ollama), so no audio or text leaves the machine.
 - **Warm-up** — pre-loading and exercising every model before the demo URL is shown, so the first turn has no cold-start delay.
 - **Demo allowlist** — the optional list of demo names the combined launcher mounts; unset means all demos.
+- **LLM shim** — the local pass-through proxy between gradbot and Ollama (`localmode.llm_shim`, port 11435) that re-chunks streamed LLM text at word ends so gradbot forwards words, not clauses, to TTS. See ADR 0001 addendum.
+- **Rehearsal** — a full run of the Wi-Fi-off acceptance checklist in `DEMO-LOCAL.md`, with results recorded in its Rehearsal results section.

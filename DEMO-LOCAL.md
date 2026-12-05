@@ -1,0 +1,233 @@
+# Local Mode demo: operator runbook
+
+How to go from a fresh clone of the `local-demo` branch to a live voice demo of gradbot that runs entirely on a 16 GB Apple Silicon Mac, with Wi-Fi off.
+
+Background: spec `docs/specs/local-demo.md`, design decision `docs/adr/0001-local-only-demo-via-fake-gradium-server.md`, vocabulary `CONTEXT.md`.
+
+## What runs
+
+In **Local Mode** nothing leaves the machine. Every process listens on `127.0.0.1` only:
+
+| Process | Port | Role |
+|---|---|---|
+| Ollama | 11434 | local LLM (`qwen2.5:7b` by default). `run` reuses an Ollama that is already running. |
+| LLM shim | 11435 | pass-through proxy to Ollama that re-chunks streamed text at word ends (ADR 0001 addendum) |
+| Fake Gradium Server (`gradium-local`) | 8765 | speaks Gradium's STT/TTS websocket protocol. Speech Backends: Kyutai `stt-1b-en_fr` (STT, MLX) and Kokoro (TTS) |
+| Demo launcher | 8000 | `simple_chat` and `fantasy_shop` only (Demo allowlist `GRADBOT_DEMOS`) |
+
+gradbot is pointed at the Fake Gradium Server by configuration only (`GRADIUM_BASE_URL`, dummy `GRADIUM_API_KEY`). `run` sets these, so do not export them yourself.
+
+## 1. Prerequisites
+
+`setup` checks all of these and stops with a message if one is missing:
+
+- An Apple Silicon Mac (arm64 macOS) with at least 16 GB of RAM. Other Apple Silicon Macs with 16 GB or more should work but are untested.
+- At least 20 GB of free disk. Setup uses about 13.4 GB.
+- Ollama: `brew install ollama`
+- uv: `brew install uv`
+- A Rust toolchain (`cargo`, `rustc`): https://rustup.rs
+- Network access for the setup step only.
+
+For the demo itself: **Chrome** and **wired or Bluetooth headphones** (see [Headphones and Chrome](#headphones-and-chrome)).
+
+## 2. Setup (once, online)
+
+```sh
+local/bin/setup
+```
+
+Setup takes no flags and is safe to re-run. A partial or interrupted setup continues where it stopped, and a re-run with everything in place takes 1 to 2 minutes. It does the following:
+
+1. Checks prerequisites.
+2. Pulls `qwen2.5:7b` and the fallback `qwen3:8b` into Ollama. It starts a temporary `ollama serve` if none is running. Set `LOCAL_SKIP_FALLBACK_LLM=1` to skip `qwen3:8b` (saves 4.9 GB).
+3. Creates the Fake Gradium Server environment (`local/gradium_local/.venv`, pinned lock).
+4. Downloads the speech weights into the Hugging Face cache (`kyutai/stt-1b-en_fr-candle` about 2.2 GB, `hexgrad/Kokoro-82M` about 0.3 GB), then checks them with the hubs set offline.
+5. Builds gradbot from this checkout into `demos/.venv`. The first build compiles the Rust code and takes a few minutes. Cargo output goes to `local/.cache/cargo-target`.
+6. Prints the disk space used per item.
+
+Measured sizes: qwen2.5 4.4 GB, qwen3 4.9 GB, Kyutai 2.2 GB, Kokoro 0.3 GB, gradium venv 1.0 GB, demos venv 0.14 GB, cargo target 0.6 GB.
+
+## 3. Run (Wi-Fi may be off)
+
+Close other memory-heavy apps first (see [Memory](#memory-one-stack-at-a-time)). Then:
+
+```sh
+local/bin/run
+```
+
+`run` takes no flags. It does these steps in order:
+
+1. Offline preflight: both environments exist, ports 8000, 8765 and 11435 are free, and every speech model is cached (`gradium-local --check`). If anything is missing, it lists each problem and exits before starting anything.
+2. Starts Ollama only if it is not already running. Checks that the LLM is pulled.
+3. Starts the LLM shim, then the Fake Gradium Server, and waits for its `/health`. The server loads and warms up STT and TTS before it opens its port.
+4. Starts the demo launcher and waits until both demo pages answer.
+5. **Warm-up**: an STT and TTS round trip, the LLM loaded and kept resident (re-pinned every 60 s), and one real `simple_chat` greeting through gradbot. Without that greeting, the first session's greeting took 11 to 22 s.
+6. Prints the URLs.
+
+Expected end of the output:
+
+```
+[run] ready in NNs. Open in Chrome (headphones):
+    http://127.0.0.1:8000/simple_chat/
+    http://127.0.0.1:8000/fantasy_shop/
+[run] logs: <repo>/local/logs/   Ctrl-C to stop
+```
+
+**Ctrl-C** stops everything `run` started and nothing else. If Ollama was already running, it keeps running, but `run` unloads the demo model to free memory. If any child process dies, `run` prints an error, stops everything and exits with code 1.
+
+Environment variables `run` honours:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LLM_MODEL` | `qwen2.5:7b` | Ollama model. `LLM_MODEL=qwen3:8b local/bin/run` switches to the fallback, with thinking disabled automatically. |
+| `LOCAL_GRADIUM_PORT`, `LOCAL_LAUNCHER_PORT`, `LOCAL_LLM_SHIM_PORT` | 8765, 8000, 11435 | Port overrides, for developers only. Do not use them to run a second stack on a 16 GB machine. |
+
+The Kyutai TTS 1.6B upgrade is not implemented yet. Kokoro is the only real TTS Speech Backend.
+
+## 4. Demo script
+
+Use Chrome with headphones. Allow the microphone when the page asks. The live transcript on screen shows what was heard and said, so point the audience at it.
+
+### simple_chat: http://127.0.0.1:8000/simple_chat/
+
+The voice picker lists the offline voices from the Voice Mapping. Skyler (Kokoro `af_heart`) is preselected.
+
+1. **Greeting.** Start the session. The assistant speaks first.
+2. **Question.** Ask a short question, for example "What's a good name for a pet goldfish?" Stop talking and do not press anything: end of turn is detected from the inactivity probability. The reply should start about 2 to 2.5 s after you stop (see [Known limitations](#known-limitations)).
+3. **Barge-in.** Ask for something long ("Tell me a story about a dragon"). While it is speaking, interrupt with "Wait, make it about a cat instead." The audio should fade out promptly and the assistant should continue from what it actually said.
+4. **Silence.** Say nothing. After about 5 s of silence (gradbot's default silence timeout) the assistant gently re-engages.
+
+Avoid off-topic "trick" questions like the weather. `qwen2.5:7b` sometimes answers them with the prompt's example excuse "Sorry, there's some noise on my end…". That is the model, not the pipeline (see [Known limitations](#known-limitations)).
+
+### fantasy_shop: http://127.0.0.1:8000/fantasy_shop/
+
+The goal is to buy the sword Dragonbane (150 gold) with 100 gold and a fake ruby. The game state panel (role, gold, sword price) updates whenever the LLM calls a tool, which makes tool calling visible.
+
+1. **Haggle with Grumbold**, the gruff attendant (Kokoro `bm_george`, British male): "I'd like to buy Dragonbane, but I only have a hundred gold." He will not go below 140.
+2. **Manager switch**: "Could I please speak to the manager?" The `call_manager` tool switches the role to Princess Celestia, disguised as the manager (Kokoro `af_bella`, American female). The voice change should be obvious, and the role in the game state changes. If Grumbold only *says* he is fetching the boss and nothing changes, ask again ("Please call your manager for me"). See the reliability note in [Known limitations](#known-limitations).
+3. **Win the discount**: tell a heroic story ("My village is attacked by a dragon every night; I need the sword to protect my family"). `apply_discount` brings the price to 125. Then offer the ruby **as a heartfelt gift**, not as payment ("This stone was my grandmother's, I'd like you to have it"). `accept_ruby_gift` brings it to 100. Do not try to sell the ruby to Grumbold: he kicks you out.
+4. **Purchase**: "Then I'll buy Dragonbane for 100 gold." `sell_sword` should complete the game, with the gold and the sword shown in the game state.
+
+## 5. Wi-Fi-off acceptance checklist
+
+This is the spec's manual acceptance. Do it at each rehearsal and record the results in [Rehearsal results](#rehearsal-results).
+
+- [ ] `local/bin/setup` has completed while online, on this checkout.
+- [ ] Wi-Fi off (and Ethernet unplugged). Confirm with `curl -sS --max-time 3 https://example.com` that it fails.
+- [ ] `local/bin/run` reaches "ready" and prints both URLs. Note the "ready in" time and the greeting warm-up time.
+- [ ] Chrome with headphones, `simple_chat`: the greeting plays, and a question gets a reply in about 2 s from end of speech. Record what you observe.
+- [ ] `simple_chat`: barge-in stops the bot promptly, and its follow-up makes sense.
+- [ ] `simple_chat`: silence makes the bot re-engage.
+- [ ] `fantasy_shop`: the attendant and manager have clearly different voices.
+- [ ] `fantasy_shop`: the sword purchase succeeds, with a visible change in the game state.
+- [ ] `fantasy_shop`: repeat the purchase 5 times (reload the page between runs). The bar is at least 4 successes out of 5.
+- [ ] Ctrl-C: `run` prints "stopped everything run started". `lsof -nP -iTCP:8000 -iTCP:8765 -iTCP:11435 -sTCP:LISTEN` shows nothing.
+- [ ] Try laptop speakers once, and Safari once, and record what happens.
+
+## Headphones and Chrome
+
+- **Headphones are the official setup.** Both demos request browser echo cancellation (the "Echo cancellation" checkbox in the page settings; leave it checked), but laptop speakers can still feed the bot's voice back into the microphone. That can trigger false barge-ins, where the bot interrupts itself.
+- **Chrome is the recommended browser.** It is the browser the demos were developed and measured with.
+- Behaviour on laptop speakers and in Safari: to be recorded after trying each once (see [Rehearsal results](#rehearsal-results)).
+
+## Troubleshooting
+
+### Logs
+
+Each process started by `run` writes to `local/logs/<name>.log`: `gradium-local.log`, `launcher.log`, `llm-shim.log`, and `ollama.log` (only if `run` started Ollama). Files are appended across runs, so look at the end:
+
+```sh
+tail -n 100 local/logs/gradium-local.log
+```
+
+Useful lines in `gradium-local.log`: `TTS stream: voice_id … -> Kokoro …` shows which voice was used for each reply. Model load errors and protocol `error` messages also appear here.
+
+### "port … in use" at start
+
+`run` refuses to start if 8000, 8765 or 11435 is taken, usually by a previous `run` that is still alive in another terminal. Find the process:
+
+```sh
+lsof -nP -iTCP:8000 -iTCP:8765 -iTCP:11435 -sTCP:LISTEN
+```
+
+Stop that `run` with Ctrl-C in its terminal, or kill the PID shown.
+
+### "missing: …" or "run local/bin/setup first"
+
+The preflight found a model or environment that is not cached. Turn Wi-Fi back on, run `local/bin/setup`, and then run again. `run` never downloads anything. If the LLM is not pulled, the error names the model: `ollama pull <model>` while online, or re-run `setup`.
+
+### macOS "Python quit unexpectedly" dialog
+
+A process that loads both sentencepiece (Kyutai STT) and spaCy (Kokoro) crashes with SIGBUS when the interpreter exits (ADR 0001 addendum, "process exit crash"). This is **handled**: the Fake Gradium Server, `gradium-local --download` and the test session exit with `os._exit`, so there should be no dialog after Ctrl-C. If one still appears, for example after a process was killed some other way, it happens only at exit and does not affect a running demo. Click Ignore. Crash reports are in `~/Library/Logs/DiagnosticReports/`.
+
+### Voice picker empty, "Select a voice first"
+
+gradbot loads the voice catalog once per launcher process. If the launcher started before the Fake Gradium Server was up (only possible when the processes are started by hand, not with `run`), the picker stays empty until the launcher is restarted. Fix: Ctrl-C and `local/bin/run` again.
+
+### Slow or stuttering replies
+
+Check memory first (next section). Then look at the "ready in", "LLM … loaded" and "simple_chat warm-up: first audio after …" lines in the `run` output. A warm-up first audio of more than about 3 s points at memory pressure or a cold model.
+
+### Memory: one stack at a time
+
+On a 16 GB machine, run **one** Local Mode stack at a time. `qwen2.5:7b` (4.8 GB) plus Kyutai STT (about 1.9 GB) plus Kokoro (under 0.5 GB) plus Chrome fits. A second stack, a second Ollama model, or a large IDE pushes the machine into swap, and turn latency climbs to 3.5–5 s.
+
+- Check that no other `run` or `gradium-local` is running: `pgrep -fl gradium-local`.
+- Check what Ollama has loaded: `ollama ps`. Only the demo model should be listed.
+- Do not start a second `run` with port overrides beside a live demo. When it exits, it unloads the shared Ollama model from the live demo.
+
+## Licences and attributions
+
+Model weights used in Local Mode:
+
+| Model | Use | Licence | Source |
+|---|---|---|---|
+| Kyutai `stt-1b-en_fr` (`kyutai/stt-1b-en_fr-candle`, incl. Mimi codec and semantic VAD heads) | STT | CC-BY 4.0 | Kyutai, https://huggingface.co/kyutai/stt-1b-en_fr-candle |
+| Kokoro-82M (`hexgrad/Kokoro-82M`) | TTS | Apache 2.0 | hexgrad, https://huggingface.co/hexgrad/Kokoro-82M |
+| Qwen2.5 7B Instruct (`qwen2.5:7b`) | LLM | Apache 2.0 | Alibaba Cloud Qwen team, via Ollama |
+| Qwen3 8B (`qwen3:8b`, fallback) | LLM | Apache 2.0 | Alibaba Cloud Qwen team, via Ollama |
+
+When showing the demo publicly, credit them, for example on a closing slide: "Speech recognition: Kyutai STT (CC-BY 4.0). Speech synthesis: Kokoro-82M (Apache 2.0). Language model: Qwen2.5 (Apache 2.0)." Kyutai TTS 1.6B (also CC-BY 4.0) would need the same credit if the upgrade is added.
+
+gradbot itself is dual-licensed MIT / Apache 2.0 (`LICENSE-MIT`, `LICENSE-APACHE`).
+
+## Known limitations
+
+- **fantasy_shop tool-call reliability.** In ticket 06, five scripted sword purchases with `qwen2.5:7b` succeeded **0/5**. The attendant acts out calling the manager but called `call_manager` in only 1 of 5 runs. The spec's bar is at least 4 out of 5. The fallback `LLM_MODEL=qwen3:8b` (thinking off) is prepared but **pending**: it has not been measured yet, and the default stays `qwen2.5:7b` until it is. On stage, expect to ask for the manager more than once.
+- **"Noise on my end" replies come from the model.** `qwen2.5:7b` answers some off-topic questions with the system prompt's example excuse ("Sorry, there's some noise on my end…") even when the transcript is exact: 30–40 % of samples for a weather question when the request is replayed, and 0–2 in 6 live. It is not a pipeline fault, and Local Mode cannot fix it without changing the demos' prompts, which are out of scope.
+- **Latency (end of speech to first reply audio).** Measured:
+  - 2.3–2.5 s on an idle machine before the LLM shim existed (ticket 05, 3 runs).
+  - Median 2.54 s with the shim, but with a second stack running and swap full (ticket 06, 6 runs). Without the shim, that median was 3.01 s.
+  - Breakdown: about 0.7 s to detect end of turn (VAD about 0.45 s plus flush), about 0.56 s to LLM start, and about 1 s from the first LLM word to the first TTS audio.
+
+  The spec target is about 2 s, so expect a little more. A measurement on an idle machine with the shim should be recorded at the rehearsal.
+- **Barge-in during long replies** can lag by up to about 0.5 s, because STT and the LLM share the GPU.
+- **English only.** No Kyutai TTS upgrade yet. Only `simple_chat` and `fantasy_shop` are mounted; the other demos return 404. Web fonts fall back to system fonts offline.
+
+## Rehearsal results
+
+Fill this in after each full rehearsal with Wi-Fi off. Latency is from end of speech to first reply audio (a stopwatch estimate is fine).
+
+Rehearsal 1: date: _to be filled_, machine: _to be filled_, LLM: _to be filled_, commit: _to be filled_
+
+| Check | Setup (browser / audio) | Result | Latency / notes |
+|---|---|---|---|
+| Wi-Fi off confirmed | n/a | to be filled | |
+| `run` ready ("ready in", greeting warm-up) | n/a | to be filled | |
+| simple_chat greeting | Chrome / headphones | to be filled | |
+| simple_chat question | Chrome / headphones | to be filled | |
+| simple_chat barge-in | Chrome / headphones | to be filled | |
+| simple_chat silence re-engagement | Chrome / headphones | to be filled | |
+| fantasy_shop distinct voices | Chrome / headphones | to be filled | |
+| fantasy_shop purchase 1 | Chrome / headphones | to be filled | |
+| fantasy_shop purchase 2 | Chrome / headphones | to be filled | |
+| fantasy_shop purchase 3 | Chrome / headphones | to be filled | |
+| fantasy_shop purchase 4 | Chrome / headphones | to be filled | |
+| fantasy_shop purchase 5 | Chrome / headphones | to be filled | |
+| Purchase reliability (n/5, bar ≥ 4/5) | Chrome / headphones | to be filled | |
+| Ctrl-C clean stop, ports free | n/a | to be filled | |
+| simple_chat question + barge-in | Chrome / **laptop speakers** | to be filled | |
+| simple_chat question + barge-in | **Safari** / headphones | to be filled | |
+| fantasy_shop manager switch | **Safari** / headphones | to be filled | |
+
+Failures and follow-ups: _to be filled_
