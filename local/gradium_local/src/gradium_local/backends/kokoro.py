@@ -5,24 +5,47 @@ buffering and word timings. The model sits behind a small synthesizer
 interface (`synthesize(text, voice) -> Iterator[Segment]`); the real one,
 `KokoroSynthesizer`, wraps the `kokoro` package (`KPipeline`, CPU) and is the
 only place torch/kokoro are imported.
+
+Config (env):
+- `GRADIUM_LOCAL_KOKORO_DEVICE` (default `cpu`; MPS measured slower on M1)
+- `GRADIUM_LOCAL_KOKORO_IDLE_S` (default 0.4): speak buffered text that has
+  no clause boundary yet after this much silence from the client.
 """
 
 from __future__ import annotations
 
+import logging
+import os
 import re
+import shutil
+import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 import numpy as np
 
+from ..voices import DEFAULT_KOKORO_VOICE
 from ..voices import kokoro_voice
+from ..voices import kokoro_voices_in_use
 from .base import TtsBackend
 from .base import TtsChunk
 from .base import TtsStream
 from .base import TtsWord
 
+log = logging.getLogger("gradium_local.kokoro")
+
 KOKORO_RATE = 24_000
+KOKORO_REPO = "hexgrad/Kokoro-82M"
+# Pinned so a cached snapshot is found offline and never silently changes.
+KOKORO_REVISION = "f3ff3571791e39611d31c381e3a41a3af07b4987"
+KOKORO_WEIGHTS = "kokoro-v1_0.pth"
+DEFAULT_IDLE_S = 0.4
+WARMUP_TEXT = "Hello there, warming up."
+# espeak-ng keeps its data path in a fixed 160-byte buffer and silently
+# falls back to a bogus build path (then aborts) when it is longer.
+ESPEAK_MAX_PATH = 160
 
 # A boundary is punctuation followed by whitespace, i.e. confirmed by the
 # next word (so "3." then "5" is not a sentence end). Sentence ends always
@@ -139,6 +162,109 @@ class KokoroTtsStream(TtsStream):
             held = following
 
 
+def _model_files(voices: set[str]) -> Path:
+    """Snapshot dir holding config, weights and `voices`: cache first (no
+    network), download only if something is missing (i.e. during setup)."""
+    from huggingface_hub import snapshot_download
+
+    patterns = ["config.json", KOKORO_WEIGHTS, *(f"voices/{v}.pt" for v in voices)]
+
+    def complete(root: str) -> bool:
+        return all((Path(root) / p).is_file() for p in patterns)
+
+    try:
+        root = snapshot_download(
+            KOKORO_REPO,
+            revision=KOKORO_REVISION,
+            allow_patterns=patterns,
+            local_files_only=True,
+        )
+        if complete(root):
+            return Path(root)
+    except Exception:  # not cached yet
+        pass
+    log.info("downloading Kokoro weights (%s) ...", KOKORO_REPO)
+    root = snapshot_download(
+        KOKORO_REPO, revision=KOKORO_REVISION, allow_patterns=patterns
+    )
+    if not complete(root):
+        raise RuntimeError(f"Kokoro snapshot incomplete at {root}")
+    return Path(root)
+
+
+def _ensure_short_espeak_data_path() -> None:
+    """misaki points espeak-ng at the data bundled in `espeakng_loader`; in a
+    deep checkout that path exceeds espeak's limit, so copy the data (~19 MB)
+    to a short cache dir. A symlink does not help (it gets resolved)."""
+    import espeakng_loader
+    from phonemizer.backend.espeak.wrapper import EspeakWrapper
+
+    src = espeakng_loader.get_data_path()
+    if len(src) < ESPEAK_MAX_PATH:
+        return
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    dest = cache / "gradium-local" / "espeak-ng-data"
+    if not (dest / "phontab").is_file():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(dir=dest.parent))
+        shutil.copytree(src, tmp / "data")
+        shutil.rmtree(dest, ignore_errors=True)
+        (tmp / "data").rename(dest)
+        shutil.rmtree(tmp, ignore_errors=True)
+    if len(str(dest)) >= ESPEAK_MAX_PATH:
+        raise RuntimeError(f"espeak-ng data path too long even in cache: {dest}")
+    EspeakWrapper.set_data_path(str(dest))
+
+
+class KokoroSynthesizer:
+    """The real model: one `KModel` shared by one `KPipeline` per language
+    prefix (`a` US, `b` GB), every mapped voice preloaded."""
+
+    def __init__(self, voices: set[str], device: str = "cpu"):
+        root = _model_files(voices)
+        from kokoro import KModel  # also imports misaki.espeak (sets its path)
+        from kokoro import KPipeline
+
+        _ensure_short_espeak_data_path()
+        model = KModel(
+            repo_id=KOKORO_REPO,
+            config=str(root / "config.json"),
+            model=str(root / KOKORO_WEIGHTS),
+        )
+        self._model = model.to(device).eval()
+        self._pipelines = {
+            lang: KPipeline(lang_code=lang, repo_id=KOKORO_REPO, model=self._model)
+            for lang in sorted({v[0] for v in voices})
+        }
+        self._voices = {v: str(root / "voices" / f"{v}.pt") for v in voices}
+        for voice, path in self._voices.items():
+            self._pipelines[voice[0]].load_voice(path)
+
+    def warmup(self) -> None:
+        for voice in sorted(self._voices):
+            for _ in self.synthesize(WARMUP_TEXT, voice):
+                pass
+
+    def synthesize(self, text: str, voice: str) -> Iterator[Segment]:
+        if voice not in self._voices:
+            voice = DEFAULT_KOKORO_VOICE
+        pipeline = self._pipelines[voice[0]]
+        for r in pipeline(text, voice=self._voices[voice], split_pattern=None):
+            if r.audio is None:
+                continue
+            tokens = None
+            if r.tokens:
+                tokens = [
+                    Token(t.text, t.whitespace or "", t.start_ts, t.end_ts)
+                    for t in r.tokens
+                ]
+            yield Segment(
+                audio=r.audio.detach().cpu().numpy().astype(np.float32),
+                graphemes=r.graphemes,
+                tokens=tokens,
+            )
+
+
 class KokoroTtsBackend(TtsBackend):
     name = "kokoro"
 
@@ -147,13 +273,18 @@ class KokoroTtsBackend(TtsBackend):
         synthesizer: Synthesizer | None = None,
         idle_flush_s: float | None = None,
     ):
+        if synthesizer is None:
+            device = os.environ.get("GRADIUM_LOCAL_KOKORO_DEVICE", "cpu")
+            synthesizer = KokoroSynthesizer(kokoro_voices_in_use(), device)
+        if idle_flush_s is None:
+            idle_flush_s = float(
+                os.environ.get("GRADIUM_LOCAL_KOKORO_IDLE_S", DEFAULT_IDLE_S)
+            )
         self._synth = synthesizer
-        self.idle_flush_s = idle_flush_s
+        self.idle_flush_s = idle_flush_s or None
 
     def warmup(self) -> None:
         self._synth.warmup()
 
     def new_stream(self, voice_id: str | None) -> TtsStream:
-        return KokoroTtsStream(
-            self._synth, kokoro_voice(voice_id), self.idle_flush_s
-        )
+        return KokoroTtsStream(self._synth, kokoro_voice(voice_id), self.idle_flush_s)
