@@ -41,6 +41,7 @@ from .procs import Supervisor
 
 PIN_EVERY_S = 60
 WARMUP = os.path.join(os.path.dirname(__file__), "speech_warmup.py")
+PROBE = os.path.join(os.path.dirname(__file__), "session_probe.py")
 
 
 def say(msg: str) -> None:
@@ -178,6 +179,23 @@ def main() -> None:
         llm_thread.join(timeout=300)
         if llm_error or not warmed.is_set():
             raise ProcessDied(f"LLM warm-up failed: {llm_error or 'timeout'}")
+
+        # One real simple_chat greeting through gradbot: caches the demo's
+        # system prompt in Ollama (a cold prompt costs ~5-10 s on an M1).
+        t0 = time.monotonic()
+        probe = subprocess.run(
+            [str(DEMOS_PY), PROBE, "--greeting-only"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if probe.returncode != 0:
+            raise ProcessDied(
+                "simple_chat warm-up session failed: "
+                + (probe.stderr.strip()[-800:] or probe.stdout.strip()[-800:])
+            )
+        say(f"simple_chat warm-up: first audio after {time.monotonic() - t0:.1f}s")
 
         def keep_pinned() -> None:
             while not stop_pinning.wait(PIN_EVERY_S):

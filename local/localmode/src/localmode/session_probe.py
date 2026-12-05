@@ -3,13 +3,19 @@
 Run under the demos' interpreter while `local/bin/run` is up:
 
     demos/.venv/bin/python local/localmode/src/localmode/session_probe.py \
-        local/gradium_local/tests/fixtures/weather_question.wav [speech_end_s]
+        /abs/path/weather_question.wav [speech_end_s]
+    demos/.venv/bin/python .../session_probe.py --greeting-only   # warm-up
 
 Uses simple_chat's own session config (prompt, voice, assistant speaks
 first) and the Local Mode env (GRADIUM_BASE_URL, LLM_*), waits for the
 greeting to finish, speaks the WAV (24 kHz mono s16le) in real time, then
 measures end of speech -> first reply audio. Prints one JSON line
 `PROBE {...}`; exit 1 if a stage did not happen.
+
+`--greeting-only` (used by `run` as its last warm-up): one simple_chat
+session up to the first greeting audio. This fills Ollama's prompt cache
+with simple_chat's system prompt (a cold ~300-token prompt costs ~5-10 s on
+an M1) and exercises STT + TTS through gradbot itself.
 """
 
 from __future__ import annotations
@@ -36,13 +42,15 @@ CHUNK_S = CHUNK / RATE
 TIMEOUT_S = 60
 
 
-async def main(wav_path: str, speech_end_s: float | None) -> dict:
-    with wave.open(wav_path, "rb") as w:
-        assert w.getframerate() == RATE and w.getnchannels() == 1
-        speech = w.readframes(w.getnframes())
-    speech_s = len(speech) / 2 / RATE
+async def main(wav_path: str | None, speech_end_s: float | None) -> dict:
+    """wav_path None: greeting-only warm-up, stop at the first greeting audio."""
+    speech = b""
+    if wav_path is not None:
+        with wave.open(wav_path, "rb") as w:
+            assert w.getframerate() == RATE and w.getnchannels() == 1
+            speech = w.readframes(w.getnframes())
     if speech_end_s is None:
-        speech_end_s = speech_s
+        speech_end_s = len(speech) / 2 / RATE
     inp, out = await gradbot.run(
         **cfg.client_kwargs,
         session_config=make_config({}),
@@ -95,6 +103,9 @@ async def main(wav_path: str, speech_end_s: float | None) -> dict:
             elif kind == "audio":
                 if state["phase"] == "greeting" and "greeting_first_audio_s" not in r:
                     r["greeting_first_audio_s"] = round(now, 2)
+                    if wav_path is None:
+                        done.set()
+                        return
                 if state["phase"] == "speak" and state["speech_end_at"] is not None:
                     state["phase"] = "reply"
                     r["latency_s"] = round(time.monotonic() - state["speech_end_at"], 3)
@@ -115,8 +126,12 @@ async def main(wav_path: str, speech_end_s: float | None) -> dict:
 
 
 if __name__ == "__main__":
-    end = float(sys.argv[2]) if len(sys.argv) > 2 else None
-    result = asyncio.run(main(sys.argv[1], end))
+    if sys.argv[1] == "--greeting-only":
+        result = asyncio.run(main(None, None))
+        ok = "greeting_first_audio_s" in result
+    else:
+        end = float(sys.argv[2]) if len(sys.argv) > 2 else None
+        result = asyncio.run(main(sys.argv[1], end))
+        ok = result.get("greeting") and result.get("latency_s") and result.get("reply")
     print("PROBE " + json.dumps(result), flush=True)
-    ok = result.get("greeting") and result.get("latency_s") and result.get("reply")
     sys.exit(0 if ok else 1)
