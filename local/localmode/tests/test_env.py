@@ -105,6 +105,34 @@ def test_setup_fetches_kyutai_tts_only_when_opted_in():
     assert tts_backends({"LOCAL_TTS": "kyutai"}) == ["kokoro", "kyutai"]
 
 
+def test_cerence_mode_selects_cerence_for_both():
+    env = local_env({"LOCAL_SPEECH": "cerence"})
+    assert env["GRADIUM_LOCAL_STT"] == "cerence"
+    assert env["GRADIUM_LOCAL_TTS"] == "cerence"
+
+
+def test_cerence_mode_can_be_mixed_with_a_local_backend():
+    env = local_env({"LOCAL_SPEECH": "cerence", "LOCAL_TTS": "kokoro"})
+    assert (env["GRADIUM_LOCAL_STT"], env["GRADIUM_LOCAL_TTS"]) == ("cerence", "kokoro")
+    assert local_env({"LOCAL_STT": "cerence"})["GRADIUM_LOCAL_TTS"] == "kokoro"
+
+
+def test_local_mode_speech_defaults_are_unchanged():
+    from localmode.config import uses_cerence
+
+    env = local_env({})
+    assert (env["GRADIUM_LOCAL_STT"], env["GRADIUM_LOCAL_TTS"]) == ("kyutai", "kokoro")
+    assert not uses_cerence(env)
+
+
+def test_setup_fetches_no_weights_for_cerence_tts():
+    from localmode.config import tts_backends
+    from localmode.config import uses_cerence
+
+    assert tts_backends({"LOCAL_SPEECH": "cerence"}) == ["kokoro"]
+    assert uses_cerence({"LOCAL_TTS": "cerence"})
+
+
 def test_setup_pulls_the_default_llm_and_fallback():
     from localmode.config import llm_models
 

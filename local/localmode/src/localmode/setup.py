@@ -38,6 +38,7 @@ from .config import OLLAMA_URL
 from .config import REPO
 from .config import llm_models
 from .config import tts_backends
+from .config import uses_cerence
 from .disk import human
 from .disk import tree_size
 from .procs import Supervisor
@@ -163,7 +164,10 @@ def main() -> None:
         llm_sizes = pull_llms(llm_models(os.environ))
 
         step("Fake Gradium Server environment")
-        sh(["uv", "sync", "--frozen", "--project", GRADIUM_DIR])
+        # Cerence Mode: cerence-apis comes from Cerence's Artifactory
+        # (UV_INDEX_CERENCE_USERNAME / UV_INDEX_CERENCE_PASSWORD).
+        extra = ["--extra", "cerence"] if uses_cerence(os.environ) else []
+        sh(["uv", "sync", "--frozen", *extra, "--project", GRADIUM_DIR])
 
         step("STT/TTS weights (Kyutai STT ~2.2 GB, Kokoro ~0.3 GB)")
         fetch_speech_models([])

@@ -26,11 +26,13 @@ from .base import TtsBackend
 STT_BACKENDS: dict[str, str] = {
     "stub": "gradium_local.backends.stub:StubSttBackend",
     "kyutai": "gradium_local.backends.kyutai_stt:KyutaiSttBackend",
+    "cerence": "gradium_local.backends.cerence_stt:CerenceSttBackend",
 }
 TTS_BACKENDS: dict[str, str] = {
     "stub": "gradium_local.backends.stub:StubTtsBackend",
     "kokoro": "gradium_local.backends.kokoro:KokoroTtsBackend",
     "kyutai": "gradium_local.backends.kyutai_tts:KyutaiTtsBackend",
+    "cerence": "gradium_local.backends.cerence_tts:CerenceTtsBackend",
 }
 
 DEFAULT_STT = "kyutai"

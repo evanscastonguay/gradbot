@@ -24,6 +24,7 @@ from starlette.websockets import WebSocketDisconnect
 from .backends import Backends
 from .backends.base import SttStep
 from .voices import catalog
+from .voices import voice_entry
 
 log = logging.getLogger("gradium_local")
 
@@ -35,8 +36,11 @@ class ProtocolError(Exception):
     pass
 
 
-async def _infer(backends: Backends, fn, *args):
-    """Run blocking backend code in a worker thread under the shared lock."""
+async def _infer(backends: Backends, fn, *args, locked: bool = True):
+    """Run blocking backend code in a worker thread, under the shared lock
+    unless `locked` is False."""
+    if not locked:
+        return await asyncio.to_thread(fn, *args)
     return await asyncio.to_thread(backends.run_locked, fn, *args)
 
 
@@ -267,6 +271,7 @@ _DONE = object()
 async def handle_tts(ws: WebSocket, backends: Backends) -> None:
     await ws.accept()
     tts = backends.tts
+    locked = tts.uses_inference_lock
     stream = None
     pending: asyncio.Future | None = None  # in-flight client receive
     samples_sent = 0  # at 48 kHz; all times derive from this
@@ -276,7 +281,7 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
         reported as an error message; the stream (and its end_of_stream)
         carries on, so gradbot's turn always completes."""
         try:
-            await _emit(await _infer(backends, make_chunks, *args))
+            await _emit(await _infer(backends, make_chunks, *args, locked=locked))
         except WebSocketDisconnect:
             raise
         except Exception as e:
@@ -286,7 +291,7 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
     async def _emit(chunks) -> None:
         nonlocal samples_sent
         while True:
-            chunk = await _infer(backends, next, chunks, _DONE)
+            chunk = await _infer(backends, next, chunks, _DONE, locked=locked)
             if chunk is _DONE:
                 return
             pcm = _resample(chunk.pcm, chunk.sample_rate)
@@ -402,12 +407,11 @@ async def handle_tts(ws: WebSocket, backends: Backends) -> None:
 _VOICES_PATH = re.compile(r"/voices(?:/([^/]+))?$")
 
 
-def _voices(uid: str | None) -> tuple[int, object]:
+def _voices(uid: str | None, tts: str) -> tuple[int, object]:
     """Voice catalog (Voice Mapping table): list, or one voice by uid."""
-    voices = catalog()
     if uid is None:
-        return 200, voices
-    found = next((v for v in voices if v["uid"] == uid), None)
+        return 200, catalog(tts)
+    found = voice_entry(uid, tts)
     if found is None:
         return 404, {"detail": f"voice {uid} not found"}
     return 200, found
@@ -466,7 +470,7 @@ def create_app(
                     },
                 )
             elif (m := _VOICES_PATH.search(path)) is not None:
-                status, body = _voices(m.group(1))
+                status, body = _voices(m.group(1), backends.tts.name)
             else:
                 status, body = 404, {"error": "not found"}
             await JSONResponse(body, status_code=status)(scope, receive, send)

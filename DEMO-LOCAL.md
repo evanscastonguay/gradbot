@@ -101,6 +101,28 @@ Settings (env vars read by the Fake Gradium Server):
 
 **Measured standalone on the 16 GB M1, it is not real time** (ADR 0001 Kyutai TTS addendum). It takes about 140 ms of compute per 80 ms of audio at 8 bits. The first audio of every reply needs about 2.5 s, because the model generates its 1.28 s acoustic delay before any sound. Expect late first audio and gaps inside long replies. Use it to compare voices, not on stage.
 
+### Opt-in: Cerence Mode (Cerence cloud ASR/TTS)
+
+Cerence Mode swaps the speech services for the ones the Cerence XUI audio server uses: Cerence's internal cloud ASR (`StreamingRecognize` v1alpha5) and TTS (`Speak` v1alpha1). gradbot's turn-taking and barge-in are unchanged. **This is not offline:** user audio and assistant text go to Cerence cloud, so the Cerence VPN must be up.
+
+```sh
+# once: setup installs the `cerence` extra from Cerence's Artifactory
+export UV_INDEX_CERENCE_USERNAME=... UV_INDEX_CERENCE_PASSWORD=...
+LOCAL_SPEECH=cerence local/bin/setup
+LOCAL_SPEECH=cerence local/bin/run       # Cerence ASR + Cerence TTS
+LOCAL_STT=cerence local/bin/run          # Cerence ASR + Kokoro
+LOCAL_TTS=cerence local/bin/run          # Kyutai STT + Cerence TTS
+```
+
+How it works (`local/gradium_local/src/gradium_local/backends/cerence_*.py`):
+- **ASR**: Cerence gives the words; a local Kyutai STT runs alongside only for the inactivity probability, so end of turn and barge-in behave as in Local Mode. The first word of each utterance comes from Cerence's partial result (fast barge-in); the rest from its final result (Cerence revises partial words a lot). End of turn is held until Cerence has finalized what the user said.
+- **TTS**: every voice id speaks with one Cerence voice, `jenna_genai_polyglot` (the voice picker shows "Jenna (Cerence)"). Word timings come from Cerence's word markers.
+- **Credentials**: none in code. It reuses the XUI audio server's configuration IDs (ASR `asr:xui-xeu-…`, TTS `tts:xui-2cbadbc3-…`, header `cerence-cli-configuration-id: xuigen2`); access is gated by the network. Override with `GRADIUM_LOCAL_CERENCE_ASR_CID`, `_TTS_CID`, `_VOICE`, `_CLI_ID`, `_ASR_HOST`, `_TTS_HOST`.
+
+If the VPN is down, the Fake Gradium Server stops at warm-up with "Cerence ASR/TTS is not answering … is the VPN connected?". There is no fallback to the local backends.
+
+Measured on the real gradbot engine (ticket 07, scripted speech): the bot stops talking ~0.5 s after the user starts (Kyutai's signal, as in Local Mode); the first Cerence word arrives ~0.9 s after speech starts; end of turn ~0.9–1.1 s after speech ends (Local Mode: ~0.6 s); TTS first audio ~0.65–0.75 s after the first reply words.
+
 ## 4. Demo script
 
 Use Chrome with headphones. Allow the microphone when the page asks. The live transcript on screen shows what was heard and said, so point the audience at it.

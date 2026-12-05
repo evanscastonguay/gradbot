@@ -157,6 +157,10 @@ class TtsStream(ABC):
 
 class TtsBackend(OfflineCheck, ABC):
     name: str = "?"
+    # False for a backend whose synthesis is a network wait rather than
+    # local compute: the server then runs its calls outside the shared
+    # inference lock, so they never stall STT.
+    uses_inference_lock: bool = True
 
     @abstractmethod
     def warmup(self) -> None: ...

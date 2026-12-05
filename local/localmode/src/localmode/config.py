@@ -37,14 +37,42 @@ DEMOS = ("simple_chat", "fantasy_shop")
 DEFAULT_TTS = "kokoro"
 
 
+DEFAULT_STT = "kyutai"
+# Cerence Mode: `LOCAL_SPEECH=cerence` selects Cerence cloud ASR and TTS
+# (Speech Backends named "cerence"); LOCAL_STT / LOCAL_TTS still win, so
+# either one can be mixed with a local backend. Needs the Cerence VPN and
+# the `cerence` extra (setup installs it when Cerence is selected).
+CERENCE = "cerence"
+
+
 def selected_tts(environ: Mapping[str, str]) -> str:
-    return environ.get("LOCAL_TTS") or environ.get("GRADIUM_LOCAL_TTS") or DEFAULT_TTS
+    return (
+        environ.get("LOCAL_TTS")
+        or environ.get("GRADIUM_LOCAL_TTS")
+        or environ.get("LOCAL_SPEECH")
+        or DEFAULT_TTS
+    )
+
+
+def selected_stt(environ: Mapping[str, str]) -> str:
+    return (
+        environ.get("LOCAL_STT")
+        or environ.get("GRADIUM_LOCAL_STT")
+        or environ.get("LOCAL_SPEECH")
+        or DEFAULT_STT
+    )
+
+
+def uses_cerence(environ: Mapping[str, str]) -> bool:
+    return CERENCE in (selected_stt(environ), selected_tts(environ))
 
 
 def tts_backends(environ: Mapping[str, str]) -> list[str]:
-    """TTS backends setup must make available offline (default first)."""
+    """TTS backends setup must make available offline (default first).
+    Cerence TTS has no weights: nothing to fetch for it."""
     selected = selected_tts(environ)
-    return [DEFAULT_TTS] + ([selected] if selected != DEFAULT_TTS else [])
+    extra = selected not in (DEFAULT_TTS, CERENCE)
+    return [DEFAULT_TTS] + ([selected] if extra else [])
 
 
 def llm_models(environ: Mapping[str, str]) -> list[str]:
@@ -82,6 +110,7 @@ def local_env(environ: Mapping[str, str]) -> dict[str, str]:
         LLM_API_KEY="ollama",
         LLM_MODEL=environ.get("LLM_MODEL") or DEFAULT_LLM,
         GRADBOT_DEMOS=",".join(DEMOS),
+        GRADIUM_LOCAL_STT=selected_stt(environ),
         GRADIUM_LOCAL_TTS=selected_tts(environ),
         HF_HUB_OFFLINE="1",
         TRANSFORMERS_OFFLINE="1",

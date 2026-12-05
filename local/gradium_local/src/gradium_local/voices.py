@@ -14,9 +14,13 @@ demos' voice pickers list exactly the voices that work offline.
 
 from __future__ import annotations
 
+import os
 from typing import NamedTuple
 
 DEFAULT_KOKORO_VOICE = "af_heart"
+# Cerence Mode: every Gradium voice id speaks with this one Cerence voice
+# (mirrors cerence_common.VOICE; GRADIUM_LOCAL_CERENCE_VOICE overrides it).
+DEFAULT_CERENCE_VOICE = "jenna_genai_polyglot"
 # Kyutai's own recording used by unmute.sh (CC0): clear US female voice.
 DEFAULT_KYUTAI_VOICE = "unmute-prod-website/default_voice.wav"
 
@@ -70,10 +74,35 @@ def kyutai_voices_in_use() -> set[str]:
     return {DEFAULT_KYUTAI_VOICE, *KYUTAI_VOICES.values()}
 
 
-def catalog() -> list[dict]:
+def _cerence_voice(uid: str) -> dict:
+    voice = os.environ.get("GRADIUM_LOCAL_CERENCE_VOICE", DEFAULT_CERENCE_VOICE)
+    return {
+        "uid": uid,
+        "name": "Jenna (Cerence)" if voice == DEFAULT_CERENCE_VOICE else voice,
+        "language": "en",
+        "description": f"Cerence cloud voice {voice}",
+        "tags": [
+            {"category": "region", "value": "us"},
+            {"category": "gender", "value": "female"},
+        ],
+    }
+
+
+def voice_entry(uid: str, tts: str = "kokoro") -> dict | None:
+    """One voice of the catalog by uid. With Cerence TTS every mapped id
+    resolves (to the Cerence voice), even those the list does not show."""
+    if tts == "cerence" and uid in VOICES:
+        return _cerence_voice(uid)
+    return next((v for v in catalog(tts) if v["uid"] == uid), None)
+
+
+def catalog(tts: str = "kokoro") -> list[dict]:
     """The mapped voices in Gradium's voice-catalog shape (what the Python
     `gradium` client's `voice_get` returns); region/gender describe the
-    local voice actually heard."""
+    local voice actually heard. With Cerence TTS every id sounds the same,
+    so the catalog lists just one voice (the pickers' default)."""
+    if tts == "cerence":
+        return [_cerence_voice(next(iter(VOICES)))]
     return [
         {
             "uid": uid,

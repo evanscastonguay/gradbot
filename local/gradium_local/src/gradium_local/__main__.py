@@ -149,7 +149,11 @@ def _main(argv: list[str] | None) -> int:
     if args.download:
         print("ok: speech models downloaded and cached", flush=True)
         return 0
-    backends.warmup()
+    try:
+        backends.warmup()
+    except BackendLoadError as e:  # e.g. Cerence Mode off the Cerence VPN
+        print(f"gradium-local: {e}", file=sys.stderr)
+        return 1
     log.info("warm-up done in %.1fs", time.monotonic() - t0)
     # uvicorn shuts down gracefully on SIGINT/SIGTERM, restores the previous
     # handlers and re-raises the signal: make that a clean exit.

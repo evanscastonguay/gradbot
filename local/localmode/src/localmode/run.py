@@ -39,6 +39,7 @@ from .config import LOGS_DIR
 from .config import OLLAMA_PORT
 from .config import OLLAMA_URL
 from .config import local_env
+from .config import uses_cerence
 from .procs import ProcessDied
 from .procs import Supervisor
 
@@ -115,6 +116,12 @@ def main() -> None:
     problems = preflight(env)
     if problems:
         fail(problems)
+    if uses_cerence(env):
+        say(
+            f"Cerence Mode (STT {env['GRADIUM_LOCAL_STT']}, TTS "
+            f"{env['GRADIUM_LOCAL_TTS']}): speech goes to Cerence cloud, "
+            "the Cerence VPN must be up"
+        )
 
     # SIGTERM behaves like Ctrl-C so the cleanup below always runs.
     signal.signal(signal.SIGTERM, _interrupt)

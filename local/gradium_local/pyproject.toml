@@ -22,6 +22,25 @@ dependencies = [
     "uvicorn[standard]==0.55.0",
 ]
 
+[project.optional-dependencies]
+# Cerence Mode: Cerence cloud ASR/TTS Speech Backends (gRPC). cerence-apis
+# lives on Cerence's Artifactory only; credentials come from the env
+# (UV_INDEX_CERENCE_USERNAME / UV_INDEX_CERENCE_PASSWORD), never this file.
+cerence = [
+    "cerence-apis==1.10.0",
+    "grpcio==1.83.0",
+    "protobuf==7.35.1",
+    "googleapis-common-protos==1.73.1",
+]
+
+[[tool.uv.index]]
+name = "cerence"
+url = "https://artifactory-devservices-na.hosting.cerence.net/artifactory/api/pypi/pypi-oci/simple"
+explicit = true
+
+[tool.uv.sources]
+cerence-apis = { index = "cerence" }
+
 [project.scripts]
 gradium-local = "gradium_local.__main__:main"
 
