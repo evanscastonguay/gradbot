@@ -12,7 +12,7 @@ I want to show gradbot to someone as a live voice conversation running on my lap
 A **Local Mode** for the existing demos, delivered on a `local-demo` branch without changing gradbot's Rust code:
 
 - A **Fake Gradium Server** runs on `127.0.0.1`, speaking the same websocket protocol gradbot's Gradium client already uses for streaming STT and TTS. gradbot is pointed at it purely through configuration (`GRADIUM_BASE_URL` plus a dummy API key).
-- Behind it, local **Speech Backends** do the work: Kyutai `stt-1b-en_fr` on MLX for streaming STT (its semantic VAD heads drive turn-taking), and Kokoro for TTS (Kyutai TTS 1.6B as an opt-in upgrade).
+- Behind it, local **Speech Backends** do the work: Kyutai `stt-1b-en_fr` on MLX for streaming STT (its semantic VAD heads drive turn-taking), and Kokoro for TTS. Kyutai TTS 1.6B is built as a second TTS backend and evaluated head to head against Kokoro; whichever wins the evaluation becomes the default.
 - The LLM is `qwen2.5:3b` (chosen for latency over `qwen2.5:7b`; ADR 0001 latency addendum) served by native Ollama through its OpenAI-compatible endpoint.
 - A `setup` command downloads everything once while online; a `run` command starts and **warms up** every process, then prints the demo URL. After setup, `run` works with Wi-Fi off.
 - The demos shown are `simple_chat` (basic conversation, barge-in) and `fantasy_shop` (multi-character, tool calls). Web-dependent demos are not mounted.
@@ -45,6 +45,7 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 18. As a presenter, I want a clear error if a port is already taken, so that I can fix it rather than see a confusing failure.
 19. As a presenter, I want to choose the LLM model through an environment variable, so that I can switch to the fallback model without editing code.
 20. As a presenter, I want to switch the TTS engine from Kokoro to Kyutai TTS through an environment variable, so that I can try the higher-quality voice when memory allows.
+20a. As a presenter, I want a measured, side-by-side comparison of Kyutai TTS and Kokoro (latency, memory, audio continuity, and how the voices sound to me), so that the demo uses whichever is actually better on this machine.
 
 ### Demo audience / conversation experience (`simple_chat`)
 
@@ -131,7 +132,8 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 **Speech Backends**
 - Internal interface with two roles: a streaming STT backend (feed 24 kHz frames → yields word events and per-step inactivity probabilities) and a streaming TTS backend (feed text → yields 24/48 kHz audio chunks with word timings). Protocol handling never touches model code directly.
 - STT default: Kyutai `stt-1b-en_fr` on MLX, using its semantic VAD heads. Fallback (chosen only if the spike fails): Silero VAD for inactivity probability plus `mlx-whisper` on chunks for text.
-- TTS default: Kokoro (82M). Upgrade: Kyutai TTS 1.6B, selected by environment variable.
+- TTS default: Kokoro (82M). Candidate: Kyutai TTS 1.6B (`kyutai/tts-1.6b-en_fr` on MLX, `moshi-mlx`, voices from `kyutai/tts-voices`), selected by environment variable, with its own Voice Mapping column (Gradium voice → Kyutai voice embedding).
+- **Kyutai TTS evaluation (decision rule):** measured with the same harness as the latency experiments (session_probe on the real stack: end of speech → first reply audio, per-stage breakdown, 16 runs), plus peak memory and swap growth with the full stack and Chrome, the TTS real-time factor while STT and the LLM run, and audio gaps (underruns) during replies, plus a blind listening check by the presenter (same sentences, both engines, both demos' characters). Kyutai TTS becomes the default only if the presenter prefers its voices **and** median first-audio latency stays ≤ 2.0 s **and** it generates faster than real time with no audible gaps **and** swap does not grow during a 10-minute session. Otherwise Kokoro stays default and Kyutai TTS remains an env opt-in, with the numbers recorded.
 - Models load once at startup; inference is serialized by a lock; multiple concurrent sockets are allowed.
 
 **Voice Mapping**
@@ -153,7 +155,7 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 2. `simple_chat` end to end, offline.
 3. `fantasy_shop`, including voice mapping and LLM reliability check.
 4. Tests, ADR, glossary, runbook.
-5. Optional: Kyutai TTS upgrade.
+5. Kyutai TTS backend and head-to-head evaluation against Kokoro (decision rule above).
 
 ## Testing Decisions
 
@@ -186,7 +188,7 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 
 ## Further Notes
 
-- **Memory budget (16 GB M1):** `qwen2.5:3b` Q4 (~1.9 GB; the 7B is ~4.7 GB) + Kyutai STT 1B (~2 GB) + Kokoro (<0.5 GB) leaves headroom for Chrome and the OS. Kyutai TTS 1.6B adds ~3–4 GB and may push into swap — hence opt-in.
+- **Memory budget (16 GB M1):** `qwen2.5:3b` Q4 (~1.9 GB; the 7B is ~4.7 GB) + Kyutai STT 1B (~2 GB) + Kokoro (<0.5 GB) leaves headroom for Chrome and the OS. Kyutai TTS 1.6B adds ~3–4 GB (bf16; ~2.5 GB at 8-bit). With the 3B LLM this fits better than with the 7B, but swap must be measured in the evaluation.
 - **Latency budget (target ~2 s from end of speech to first audio):** gradbot's silence flush (~0.5 s) + LLM time-to-first-token (~0.3–0.6 s warm) + TTS first chunk (~0.2–0.4 s for Kokoro at sentence granularity).
 - **Latency experiments (2026-12-05, ADR 0001 latency addendum):** on the real stack with scripted speech, median end of speech → first reply audio went from 2.61 s (`qwen2.5:7b`, 5-word first Kokoro chunk) to **1.62 s** (`qwen2.5:3b`, 3-word first chunk; p90 1.65 s). End of turn is ~0.6 s in every variant (VAD ~0.2–0.4 s + flush); using a shorter-horizon VAD head, separate STT/TTS locks, or Moonshine STT did not reduce it. Both winning changes are now the defaults. The 3B is under the Qwen Research License (non-commercial), unlike the 7B's Apache 2.0.
 - **Main risk:** the VAD calibration. If the inactivity probability is miscalibrated, turn-taking either cuts users off or feels sluggish, and barge-in may misfire. The spike must check this first.
