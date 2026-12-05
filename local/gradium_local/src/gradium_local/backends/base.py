@@ -27,6 +27,16 @@ class BackendLoadError(RuntimeError):
     The message is shown to the operator as-is, without a traceback."""
 
 
+class OfflineCheck:
+    """Mixin for backend classes: `missing_offline()` lists what the backend
+    would need to fetch from the network to load (one human-readable line
+    per item), without loading anything. Default: nothing."""
+
+    @classmethod
+    def missing_offline(cls) -> list[str]:
+        return []
+
+
 # --------------------------------------------------------------------------
 # STT
 # --------------------------------------------------------------------------
@@ -72,7 +82,7 @@ class SttStream(ABC):
         """Release per-stream state."""
 
 
-class SttBackend(ABC):
+class SttBackend(OfflineCheck, ABC):
     name: str = "?"
     sample_rate: int = 24_000
     frame_size: int = 1920  # 80 ms at 24 kHz
@@ -140,7 +150,7 @@ class TtsStream(ABC):
         """Release per-stream state."""
 
 
-class TtsBackend(ABC):
+class TtsBackend(OfflineCheck, ABC):
     name: str = "?"
 
     @abstractmethod

@@ -162,12 +162,16 @@ class KokoroTtsStream(TtsStream):
             held = following
 
 
+def _patterns(voices: set[str]) -> list[str]:
+    return ["config.json", KOKORO_WEIGHTS, *(f"voices/{v}.pt" for v in sorted(voices))]
+
+
 def _model_files(voices: set[str]) -> Path:
     """Snapshot dir holding config, weights and `voices`: cache first (no
     network), download only if something is missing (i.e. during setup)."""
     from huggingface_hub import snapshot_download
 
-    patterns = ["config.json", KOKORO_WEIGHTS, *(f"voices/{v}.pt" for v in voices)]
+    patterns = _patterns(voices)
 
     def complete(root: str) -> bool:
         return all((Path(root) / p).is_file() for p in patterns)
@@ -267,6 +271,35 @@ class KokoroSynthesizer:
 
 class KokoroTtsBackend(TtsBackend):
     name = "kokoro"
+
+    @classmethod
+    def missing_offline(cls) -> list[str]:
+        import importlib.util
+
+        from huggingface_hub import snapshot_download
+
+        missing = []
+        patterns = _patterns(kokoro_voices_in_use())
+        try:
+            root = Path(
+                snapshot_download(
+                    KOKORO_REPO,
+                    revision=KOKORO_REVISION,
+                    allow_patterns=patterns,
+                    local_files_only=True,
+                )
+            )
+            absent = [p for p in patterns if not (root / p).is_file()]
+        except Exception:  # nothing cached for this revision
+            absent = patterns
+        if absent:
+            missing.append(
+                f"Kokoro TTS weights not cached: {KOKORO_REPO}@{KOKORO_REVISION[:8]} "
+                f"({', '.join(absent)})"
+            )
+        if importlib.util.find_spec("en_core_web_sm") is None:
+            missing.append("spaCy model en_core_web_sm is not installed")
+        return missing
 
     def __init__(
         self,

@@ -1,6 +1,7 @@
 """Run the Fake Gradium Server.
 
     uv run gradium-local [--host 127.0.0.1] [--port 8765] [--stt kyutai] [--tts kokoro]
+    uv run gradium-local --check     # are the models cached? (exit 1 if not)
 
 Backends are loaded and warmed up once, before the port opens, so a 200
 from /health means the server is ready for a demo.
@@ -21,6 +22,7 @@ from .backends import DEFAULT_TTS
 from .backends import STT_BACKENDS
 from .backends import TTS_BACKENDS
 from .backends import load_backends
+from .backends import missing_offline
 from .backends.base import BackendLoadError
 from .server import DEFAULT_STT_MAX_STREAM_GRACE_S
 from .server import DEFAULT_STT_MAX_STREAM_S
@@ -67,12 +69,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="end it unconditionally this long after the limit; "
         "$GRADIUM_LOCAL_STT_MAX_STREAM_GRACE_S",
     )
+    p.add_argument(
+        "--check",
+        action="store_true",
+        help="only report whether the selected backends' models are cached "
+        "locally (no model is loaded, no port opened); exit 1 if not",
+    )
     p.add_argument("--log-level", default="info")
     return p.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    if args.check:
+        missing = missing_offline({"stt": args.stt, "tts": args.tts})
+        for item in missing:
+            print(f"missing: {item}")
+        if missing:
+            sys.exit(1)
+        print("ok: all speech models are cached")
+        return
     logging.basicConfig(
         level=args.log_level.upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

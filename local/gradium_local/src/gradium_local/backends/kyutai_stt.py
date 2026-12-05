@@ -67,9 +67,28 @@ def _download(filename: str, allow_download: bool) -> str:
         ) from e
 
 
+def _weight_files(raw: dict) -> list[str]:
+    return [
+        raw.get("moshi_name", "model.safetensors"),
+        raw["mimi_name"],
+        raw["tokenizer_name"],
+    ]
+
+
 class KyutaiSttBackend(SttBackend):
     name = "kyutai"
     sample_rate = 24_000
+
+    @classmethod
+    def missing_offline(cls) -> list[str]:
+        try:
+            raw = json.loads(Path(_download("config.json", False)).read_text())
+            for filename in _weight_files(raw):
+                _download(filename, False)
+        except BackendLoadError as e:
+            return [str(e).splitlines()[0]]
+        return []
+
     frame_size = 1920
 
     def __init__(self) -> None:
@@ -82,9 +101,9 @@ class KyutaiSttBackend(SttBackend):
 
         t0 = time.monotonic()
         raw = json.loads(Path(_download("config.json", allow)).read_text())
-        weights = _download(raw.get("moshi_name", "model.safetensors"), allow)
-        mimi_weights = _download(raw["mimi_name"], allow)
-        tokenizer = _download(raw["tokenizer_name"], allow)
+        weights, mimi_weights, tokenizer = (
+            _download(f, allow) for f in _weight_files(raw)
+        )
 
         import mlx.core as mx
         import mlx.nn as nn
