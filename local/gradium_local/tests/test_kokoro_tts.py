@@ -145,6 +145,35 @@ async def test_first_clause_is_spoken_before_end_of_stream(server, synth):
     assert words == "Hello there, how are you? It costs 3.5 dollars".split()
 
 
+async def test_first_chunk_flushes_after_five_words_later_ones_wait_for_sentence(
+    server, synth
+):
+    # Latency: the reply's first audio should not wait for a whole sentence.
+    reply = (
+        "The weather today is sunny with a high of twenty degrees and light "
+        "wind from the west. Enjoy it."
+    )
+    async with connect(server.ws("speech/tts")) as ws:
+        msgs = await synthesize(ws, reply)
+    assert [text for text, _ in synth.calls] == [
+        "The weather today is sunny",
+        "with a high of twenty degrees and light wind from the west.",
+        "Enjoy it.",
+    ]
+    assert [m["text"] for m in msgs if m["type"] == "text"] == reply.split()
+
+
+async def test_first_chunk_flushes_at_a_short_clause(server, synth):
+    async with connect(server.ws("speech/tts")) as ws:
+        await synthesize(ws, "Ah, a fine choice, traveller. That sword is yours.")
+    assert [text for text, _ in synth.calls] == [
+        "Ah,",
+        "a fine choice,",
+        "traveller.",
+        "That sword is yours.",
+    ]
+
+
 async def test_idle_text_is_spoken_without_waiting_for_end_of_stream(server, synth):
     async with connect(server.ws("speech/tts")) as ws:
         await ws.send(tts_setup())
