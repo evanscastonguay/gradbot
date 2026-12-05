@@ -21,6 +21,12 @@ from dataclasses import field
 
 import numpy as np
 
+
+class BackendLoadError(RuntimeError):
+    """A backend cannot load (e.g. weights missing from the offline cache).
+    The message is shown to the operator as-is, without a traceback."""
+
+
 # --------------------------------------------------------------------------
 # STT
 # --------------------------------------------------------------------------

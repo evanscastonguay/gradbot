@@ -9,7 +9,9 @@ interpreter. Interpreter: $GRADBOT_PYTHON, else `local/.venv-gradbot`. Build:
     uv pip install --python local/.venv-gradbot/bin/python ./gradbot_py
 
 Backends default to stub (fast, deterministic); set `E2E_STT` / `E2E_TTS`
-to run the same turn through real ones, e.g. `E2E_TTS=kokoro`.
+to run the same turn through real ones, e.g. `E2E_TTS=kokoro`. With a real
+STT (`E2E_STT=kyutai`) the user speaks the weather fixture WAV instead of a
+tone, and gradbot must hear "weather".
 """
 
 import json
@@ -44,6 +46,10 @@ def gradbot_python() -> Path | None:
 
 
 GRADBOT_PY = gradbot_python()
+E2E_STT = os.environ.get("E2E_STT", "stub")
+# What the simulated user says, and a word gradbot must then hear.
+USER_WAV = None if E2E_STT == "stub" else TESTS / "fixtures" / "weather_question.wav"
+EXPECTED_WORD = "help" if E2E_STT == "stub" else "weather"
 
 
 @pytest.fixture
@@ -57,7 +63,7 @@ def fake_gradium_cli():
             "--port",
             str(port),
             "--stt",
-            os.environ.get("E2E_STT", "stub"),
+            E2E_STT,
             "--tts",
             os.environ.get("E2E_TTS", "stub"),
             "--log-level",
@@ -95,6 +101,8 @@ def test_gradbot_completes_a_turn_with_a_tool_call(fake_gradium_cli):
             "LLM_BASE_URL": f"http://127.0.0.1:{llm.port}/v1",
             "E2E_TIMEOUT_S": "45",
         }
+        if USER_WAV is not None:
+            env["E2E_INPUT_WAV"] = str(USER_WAV)
         proc = subprocess.run(
             [str(GRADBOT_PY), str(TESTS / "e2e" / "drive_gradbot.py")],
             env=env,
@@ -108,7 +116,7 @@ def test_gradbot_completes_a_turn_with_a_tool_call(fake_gradium_cli):
     context = json.dumps(summary, indent=1) + "\n" + proc.stderr[-3000:]
 
     # The user's words reached gradbot through our STT endpoint...
-    assert "help" in " ".join(summary["stt_text"]).lower(), context
+    assert EXPECTED_WORD in " ".join(summary["stt_text"]).lower(), context
     # ...and were pushed to the LLM, which asked for a tool call...
     user_msgs = [
         m

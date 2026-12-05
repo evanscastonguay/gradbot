@@ -11,7 +11,13 @@ dependencies = [
     # misaki downloads this spaCy model at runtime if missing; pin it so
     # Local Mode never needs the network after setup.
     "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
-    "numpy==2.5.5",
+    # Kyutai STT (MLX). moshi-mlx 0.3.0 caps numpy<2.3, huggingface-hub<0.29
+    # and mlx<0.27, which also bounds transformers (kokoro) to 4.x.
+    "moshi-mlx==0.3.0",
+    "mlx==0.26.5",
+    "sentencepiece==0.2.0",
+    "huggingface-hub==0.28.1",
+    "numpy==2.2.6",
     "starlette==1.10.0",
     "uvicorn[standard]==0.55.0",
 ]

@@ -2,7 +2,8 @@
 
 Runs under the *gradbot* Python environment (not gradium_local's), so it
 uses only the stdlib plus gradbot. Config via env:
-  GRADIUM_BASE_URL, LLM_BASE_URL, E2E_TIMEOUT_S (default 45)
+  GRADIUM_BASE_URL, LLM_BASE_URL, E2E_TIMEOUT_S (default 45),
+  E2E_INPUT_WAV (optional 24 kHz mono s16le WAV to speak instead of a tone)
 """
 
 import asyncio
@@ -12,6 +13,7 @@ import os
 import struct
 import sys
 import time
+import wave
 
 import gradbot
 
@@ -31,6 +33,19 @@ def pcm_chunk(idx: int) -> bytes:
         v = 0.3 * math.sin(2 * math.pi * 220 * t) if t < SPEECH_S else 0.0
         out.append(int(v * 32767))
     return struct.pack(f"<{CHUNK}h", *out)
+
+
+def wav_chunks(path: str):
+    """User audio from a WAV, then silence forever."""
+    with wave.open(path, "rb") as w:
+        assert w.getframerate() == RATE and w.getnchannels() == 1
+        data = w.readframes(w.getnframes())
+    size = CHUNK * 2
+
+    def chunk(idx: int) -> bytes:
+        return data[idx * size : (idx + 1) * size].ljust(size, b"\0")
+
+    return chunk
 
 
 async def main() -> dict:
@@ -70,12 +85,14 @@ async def main() -> dict:
         "done": False,
     }
     done = asyncio.Event()
+    wav = os.environ.get("E2E_INPUT_WAV")
+    next_chunk = wav_chunks(wav) if wav else pcm_chunk
 
     async def send_audio():
         idx = 0
         start = time.monotonic()
         while not done.is_set():
-            await inp.send_audio(pcm_chunk(idx))
+            await inp.send_audio(next_chunk(idx))
             idx += 1
             delay = start + idx * CHUNK_S - time.monotonic()
             if delay > 0:
