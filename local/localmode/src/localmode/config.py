@@ -55,4 +55,8 @@ def local_env(environ: Mapping[str, str]) -> dict[str, str]:
         HF_HUB_OFFLINE="1",
         TRANSFORMERS_OFFLINE="1",
     )
+    if env["LLM_MODEL"].startswith("qwen3"):
+        # Thinking costs seconds per turn; gradbot's config merges
+        # LLM__EXTRA_CONFIG into every chat request (Ollama: "think").
+        env["LLM__EXTRA_CONFIG"] = '{"think": false}'
     return env

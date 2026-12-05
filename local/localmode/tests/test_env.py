@@ -25,6 +25,15 @@ def test_llm_model_can_be_overridden():
     assert local_env({"LLM_MODEL": "qwen3:8b"})["LLM_MODEL"] == "qwen3:8b"
 
 
+def test_qwen3_runs_with_thinking_disabled():
+    import json
+
+    # gradbot's config merges LLM__EXTRA_CONFIG into every chat request.
+    env = local_env({"LLM_MODEL": "qwen3:8b"})
+    assert json.loads(env["LLM__EXTRA_CONFIG"]) == {"think": False}
+    assert "LLM__EXTRA_CONFIG" not in local_env({"LLM_MODEL": "qwen2.5:7b"})
+
+
 def test_real_gradium_settings_are_replaced():
     env = local_env(
         {
