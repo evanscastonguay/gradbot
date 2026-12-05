@@ -13,7 +13,11 @@ DEFAULT_KOKORO_VOICE = "af_heart"
 KOKORO_VOICES: dict[str, str] = {
     # demos/simple_chat DEFAULT_VOICE_ID
     "cLONiZ4hQ8VpQ4Sz": "af_heart",
-    # fantasy_shop voices (ticket 06) go here.
+    # demos/fantasy_shop/game.py VOICES (English): attendant "Grumbold"
+    # (Gradium: Toby) and manager "Princess Celestia" (Gradium: Pippa), as
+    # set by the spec; distinct accent and timbre make the switch audible.
+    "dME3IWyZBvmh1n1q": "af_bella",
+    "uem82D50GRv2Dwma": "bm_george",
 }
 
 
