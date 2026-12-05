@@ -18,10 +18,13 @@ OLLAMA_PORT = 11434
 # Overridable so a second (developer) stack can run beside a live demo.
 GRADIUM_PORT = int(os.environ.get("LOCAL_GRADIUM_PORT") or 8765)
 LAUNCHER_PORT = int(os.environ.get("LOCAL_LAUNCHER_PORT") or 8000)
+# gradbot -> LLM shim -> Ollama (shim re-chunks streamed text at word ends).
+LLM_SHIM_PORT = int(os.environ.get("LOCAL_LLM_SHIM_PORT") or 11435)
 
 OLLAMA_URL = f"http://{HOST}:{OLLAMA_PORT}"
 GRADIUM_URL = f"http://{HOST}:{GRADIUM_PORT}"
 LAUNCHER_URL = f"http://{HOST}:{LAUNCHER_PORT}"
+LLM_SHIM_URL = f"http://{HOST}:{LLM_SHIM_PORT}"
 
 DEFAULT_LLM = "qwen2.5:7b"
 FALLBACK_LLM = "qwen3:8b"
@@ -45,7 +48,7 @@ def local_env(environ: Mapping[str, str]) -> dict[str, str]:
     env.update(
         GRADIUM_BASE_URL=f"{GRADIUM_URL}/api",
         GRADIUM_API_KEY="local-dummy",
-        LLM_BASE_URL=f"{OLLAMA_URL}/v1",
+        LLM_BASE_URL=f"{LLM_SHIM_URL}/v1",
         LLM_API_KEY="ollama",
         LLM_MODEL=environ.get("LLM_MODEL") or DEFAULT_LLM,
         GRADBOT_DEMOS=",".join(DEMOS),

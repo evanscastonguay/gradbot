@@ -7,7 +7,8 @@ def test_points_gradbot_at_local_services():
     env = local_env({"PATH": "/usr/bin"})
     assert env["GRADIUM_BASE_URL"] == "http://127.0.0.1:8765/api"
     assert env["GRADIUM_API_KEY"] == "local-dummy"
-    assert env["LLM_BASE_URL"] == "http://127.0.0.1:11434/v1"
+    # gradbot talks to Ollama through the LLM shim (word-sized chunks).
+    assert env["LLM_BASE_URL"] == "http://127.0.0.1:11435/v1"
     assert env["LLM_API_KEY"] == "ollama"
     assert env["LLM_MODEL"] == "qwen2.5:7b"
     assert env["GRADBOT_DEMOS"] == "simple_chat,fantasy_shop"
@@ -53,13 +54,24 @@ def test_ports_can_be_moved_so_a_second_stack_can_run():
 
     code = (
         "from localmode import config as c; "
-        "print(c.GRADIUM_PORT, c.LAUNCHER_PORT, c.local_env({})['GRADIUM_BASE_URL'])"
+        "e = c.local_env({}); "
+        "print(c.GRADIUM_PORT, c.LAUNCHER_PORT, "
+        "e['GRADIUM_BASE_URL'], e['LLM_BASE_URL'])"
     )
     out = subprocess.run(
         [sys.executable, "-c", code],
-        env={"LOCAL_GRADIUM_PORT": "18765", "LOCAL_LAUNCHER_PORT": "18000"},
+        env={
+            "LOCAL_GRADIUM_PORT": "18765",
+            "LOCAL_LAUNCHER_PORT": "18000",
+            "LOCAL_LLM_SHIM_PORT": "11436",
+        },
         capture_output=True,
         text=True,
         check=True,
     ).stdout.split()
-    assert out == ["18765", "18000", "http://127.0.0.1:18765/api"]
+    assert out == [
+        "18765",
+        "18000",
+        "http://127.0.0.1:18765/api",
+        "http://127.0.0.1:11436/v1",
+    ]

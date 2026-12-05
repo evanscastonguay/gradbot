@@ -1,6 +1,7 @@
 """`local/bin/run`: start Local Mode, warm it up, print the demo URLs.
 
-Order: offline preflight -> Ollama (only if not already running) -> Fake
+Order: offline preflight -> Ollama (only if not already running) -> LLM
+shim (gradbot -> shim -> Ollama, see llm_shim.py) -> Fake
 Gradium Server (health = models loaded and warm) -> demo launcher (allowlist)
 -> warm-up (LLM resident, STT + TTS round trip) -> URLs. Ctrl-C stops exactly
 the processes started here; a pre-existing Ollama keeps running (its model
@@ -32,6 +33,8 @@ from .config import GRADIUM_URL
 from .config import HOST
 from .config import LAUNCHER_PORT
 from .config import LAUNCHER_URL
+from .config import LLM_SHIM_PORT
+from .config import LLM_SHIM_URL
 from .config import LOGS_DIR
 from .config import OLLAMA_PORT
 from .config import OLLAMA_URL
@@ -59,7 +62,7 @@ def preflight(env: dict[str, str]) -> list[str]:
     problems = missing_files(
         [GRADIUM_CLI, DEMOS_UVICORN, DEMOS_PY], "run local/bin/setup first"
     )
-    problems += busy_ports([LAUNCHER_PORT, GRADIUM_PORT])
+    problems += busy_ports([LAUNCHER_PORT, GRADIUM_PORT, LLM_SHIM_PORT])
     if GRADIUM_CLI.exists():
         check = subprocess.run(
             [str(GRADIUM_CLI), "--check"], env=env, capture_output=True, text=True
@@ -137,6 +140,16 @@ def main() -> None:
 
         llm_thread = threading.Thread(target=warm_llm, daemon=True)
         llm_thread.start()
+
+        # gradbot reaches Ollama through the shim: word-sized text chunks
+        # let it stream the reply's first words to TTS (~0.5 s sooner).
+        sup.start(
+            "llm-shim",
+            [sys.executable, "-m", "localmode.llm_shim", "--host", HOST]
+            + ["--port", str(LLM_SHIM_PORT), "--upstream", OLLAMA_URL],
+            env={**env, "PYTHONPATH": os.path.dirname(os.path.dirname(__file__))},
+        )
+        wait_http(f"{LLM_SHIM_URL}/api/version", 30, sup, "LLM shim")
 
         say("starting the Fake Gradium Server (loads and warms STT + TTS)")
         sup.start(

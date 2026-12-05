@@ -139,7 +139,7 @@ A **Local Mode** for the existing demos, delivered on a `local-demo` branch with
 - The voice catalog is emulated read-only from the Voice Mapping table: `GET .../voices/[uid]` (what the Python `gradium` client's `voice_get(include_catalog=True)` calls) returns the mapped voices with their Gradium names, `simple_chat`'s default (Skyler) first. Revised in ticket 06: an empty catalog left `simple_chat`'s frontend unable to start ("Select a voice first"). gradbot caches the catalog per process, so the launcher must start after the Fake Gradium Server (as `run` does).
 
 **LLM**
-- Native Ollama via its OpenAI-compatible endpoint (`LLM_BASE_URL=http://127.0.0.1:11434/v1`, dummy key). Default `qwen2.5:7b`; fallback `qwen3:8b` with thinking disabled if the tool-call reliability bar (≥4/5 scripted sword purchases) is not met. Kept resident (`keep_alive` indefinite) during `run`.
+- Native Ollama via its OpenAI-compatible endpoint, reached through the LLM shim (`LLM_BASE_URL=http://127.0.0.1:11435/v1` → Ollama 11434, dummy key; the shim re-chunks streamed text at word ends so gradbot streams words, not clauses, to TTS — ADR 0001 addendum). Default `qwen2.5:7b`; fallback `qwen3:8b` with thinking disabled if the tool-call reliability bar (≥4/5 scripted sword purchases) is not met. Kept resident (`keep_alive` indefinite) during `run`.
 
 **Demo launcher**
 - The combined demo launcher gains an optional environment allowlist of demo names to mount (e.g. `simple_chat,fantasy_shop`). Unset means the current behavior (mount everything). This is the only change to existing upstream files besides docs.
