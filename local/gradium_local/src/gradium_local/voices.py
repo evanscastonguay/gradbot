@@ -29,8 +29,8 @@ VOICES: dict[str, MappedVoice] = {
     # demos/fantasy_shop/game.py VOICES (English): attendant "Grumbold"
     # (Gradium: Toby) and manager "Princess Celestia" (Gradium: Pippa), as
     # set by the spec; distinct accent and timbre make the switch audible.
-    "dME3IWyZBvmh1n1q": MappedVoice("Toby", "af_bella"),
-    "uem82D50GRv2Dwma": MappedVoice("Pippa", "bm_george"),
+    "dME3IWyZBvmh1n1q": MappedVoice("Toby", "bm_george"),
+    "uem82D50GRv2Dwma": MappedVoice("Pippa", "af_bella"),
 }
 KOKORO_VOICES: dict[str, str] = {uid: v.kokoro for uid, v in VOICES.items()}
 

@@ -275,7 +275,7 @@ async def test_voice_mapping_picks_af_heart(server, synth, voice_id):
 
 @pytest.mark.parametrize(
     ("voice_id", "kokoro"),
-    [("dME3IWyZBvmh1n1q", "af_bella"), ("uem82D50GRv2Dwma", "bm_george")],
+    [("dME3IWyZBvmh1n1q", "bm_george"), ("uem82D50GRv2Dwma", "af_bella")],
     ids=["fantasy_shop-attendant", "fantasy_shop-manager"],
 )
 async def test_voice_mapping_fantasy_shop_roles(server, synth, voice_id, kokoro):
