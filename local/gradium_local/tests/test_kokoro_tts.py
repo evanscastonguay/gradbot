@@ -126,10 +126,10 @@ async def test_first_clause_is_spoken_before_end_of_stream(server, synth):
         await recv_json(ws)
         # LLM-style word chunks; a boundary counts once the next word starts
         # (so the "3." of "3.5" is not a sentence end).
-        await send_words(ws, "Hello there, how are")
+        await send_words(ws, "Hello there my friend, how are")
         first = await recv_json(ws)
         assert first["type"] in ("text", "audio")
-        assert synth.calls == [("Hello there,", "af_heart")]
+        assert synth.calls == [("Hello there my friend,", "af_heart")]
 
         await ws.send(json.dumps({"type": "text", "text": " you? It costs 3."}))
         await ws.send(json.dumps({"type": "text", "text": "5 dollars"}))
@@ -137,12 +137,12 @@ async def test_first_clause_is_spoken_before_end_of_stream(server, synth):
         msgs = await recv_until(ws, "end_of_stream")
 
     assert [text for text, _ in synth.calls] == [
-        "Hello there,",
+        "Hello there my friend,",
         "how are you?",
         "It costs 3.5 dollars",
     ]
     words = [m["text"] for m in [first] + msgs if m["type"] == "text"]
-    assert words == "Hello there, how are you? It costs 3.5 dollars".split()
+    assert words == "Hello there my friend, how are you? It costs 3.5 dollars".split()
 
 
 async def test_first_chunk_flushes_after_five_words_later_ones_wait_for_sentence(
@@ -163,14 +163,39 @@ async def test_first_chunk_flushes_after_five_words_later_ones_wait_for_sentence
     assert [m["text"] for m in msgs if m["type"] == "text"] == reply.split()
 
 
-async def test_first_chunk_flushes_at_a_short_clause(server, synth):
+async def test_first_chunk_flushes_at_the_first_clause_of_three_words(server, synth):
+    # "Ah," alone would be a blip of audio followed by a gap.
     async with connect(server.ws("speech/tts")) as ws:
         await synthesize(ws, "Ah, a fine choice, traveller. That sword is yours.")
     assert [text for text, _ in synth.calls] == [
-        "Ah,",
-        "a fine choice,",
+        "Ah, a fine choice,",
         "traveller.",
         "That sword is yours.",
+    ]
+
+
+async def test_words_are_spoken_before_the_audio_so_far_runs_out(synth):
+    # Word-by-word text (as gradbot sends it via the LLM shim). The second
+    # sentence has no punctuation yet, but the first chunk's audio (0.9 s)
+    # is nearly played: speak the complete words now rather than go silent.
+    backend = KokoroTtsBackend(synthesizer=synth, idle_flush_s=0)
+    app = create_app(Backends(stt=StubSttBackend(), tts=backend))
+    with RunningServer(app) as srv:
+        async with connect(srv.ws("speech/tts")) as ws:
+            await ws.send(tts_setup())
+            await recv_json(ws)
+            for word in ["Hello ", "there, ", "my ", "friend. "]:
+                await ws.send(json.dumps({"type": "text", "text": word}))
+            await recv_json(ws)
+            await asyncio.sleep(0.6)
+            for word in ["the ", "sword ", "costs ", "one ", "hundred ", "gold"]:
+                await ws.send(json.dumps({"type": "text", "text": word}))
+            await ws.send(json.dumps({"type": "end_of_stream"}))
+            await recv_until(ws, "end_of_stream")
+    assert [text for text, _ in synth.calls] == [
+        "Hello there, my friend.",
+        "the sword costs",
+        "one hundred gold",
     ]
 
 
@@ -207,28 +232,32 @@ def word_times(msgs: list[dict]) -> list[tuple[str, float, float]]:
 
 async def test_word_timings_come_from_kokoro_timestamps(server):
     # Fake: 0.1 s lead-in, 0.2 s per word, word sounds for 0.15 s and its
-    # punctuation for the remaining 0.05 s. Two chunks: 0.5 s, then 0.7 s.
+    # punctuation for the remaining 0.05 s. Two chunks: 0.9 s, then 0.7 s.
     async with connect(server.ws("speech/tts")) as ws:
-        msgs = await synthesize(ws, "Hello there, how are you?")
+        msgs = await synthesize(ws, "Hello there my friend, how are you?")
     assert word_times(msgs) == [
         ("Hello", 0.1, 0.25),
-        ("there,", 0.3, 0.5),
-        ("how", 0.6, 0.75),
-        ("are", 0.8, 0.95),
-        ("you?", 1.0, 1.2),
+        ("there", 0.3, 0.45),
+        ("my", 0.5, 0.65),
+        ("friend,", 0.7, 0.9),
+        ("how", 1.0, 1.15),
+        ("are", 1.2, 1.35),
+        ("you?", 1.4, 1.6),
     ]
 
 
 async def test_word_timings_spread_evenly_without_timestamps():
     with kokoro_server(FakeSynthesizer(with_timestamps=False)) as srv:
         async with connect(srv.ws("speech/tts")) as ws:
-            msgs = await synthesize(ws, "Hello there, how are you?")
+            msgs = await synthesize(ws, "Hello there my friend, how are you?")
     assert word_times(msgs) == [
-        ("Hello", 0.0, 0.25),
-        ("there,", 0.25, 0.5),
-        ("how", 0.5, 0.7333),
-        ("are", 0.7333, 0.9667),
-        ("you?", 0.9667, 1.2),
+        ("Hello", 0.0, 0.225),
+        ("there", 0.225, 0.45),
+        ("my", 0.45, 0.675),
+        ("friend,", 0.675, 0.9),
+        ("how", 0.9, 1.1333),
+        ("are", 1.1333, 1.3667),
+        ("you?", 1.3667, 1.6),
     ]
 
 
