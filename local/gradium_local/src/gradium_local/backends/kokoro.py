@@ -344,4 +344,6 @@ class KokoroTtsBackend(TtsBackend):
         self._synth.warmup()
 
     def new_stream(self, voice_id: str | None) -> TtsStream:
-        return KokoroTtsStream(self._synth, kokoro_voice(voice_id), self.idle_flush_s)
+        voice = kokoro_voice(voice_id)
+        log.info("TTS stream: voice_id %s -> Kokoro %s", voice_id, voice)
+        return KokoroTtsStream(self._synth, voice, self.idle_flush_s)

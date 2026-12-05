@@ -40,6 +40,7 @@ RATE = 24_000
 CHUNK = 1920
 CHUNK_S = CHUNK / RATE
 TIMEOUT_S = 60
+GREETING_QUIET_S = 0.8  # no greeting audio for this long = greeting heard
 
 
 async def main(wav_path: str | None, speech_end_s: float | None) -> dict:
@@ -76,6 +77,13 @@ async def main(wav_path: str | None, speech_end_s: float | None) -> dict:
                     state["speech_end_at"] = time.monotonic()
             await inp.send_audio(chunk)
             idx += 1
+            if (
+                state["phase"] == "greeting"
+                and state.get("greeting_generated")
+                and time.monotonic() - state["last_audio"] > GREETING_QUIET_S
+            ):
+                r["greeting_done_s"] = round(time.monotonic() - t0, 2)
+                state["phase"] = "speak"
             delay = start + idx * CHUNK_S - time.monotonic()
             if delay > 0:
                 await asyncio.sleep(delay)
@@ -90,8 +98,11 @@ async def main(wav_path: str | None, speech_end_s: float | None) -> dict:
                 ev = msg.event.event_type
                 r["events"].append([round(now, 2), state["phase"], ev])
                 if ev == "end_tts_audio" and state["phase"] == "greeting":
-                    r["greeting_done_s"] = round(now, 2)
-                    state["phase"] = "speak"
+                    # end_tts_audio = TTS finished generating; gradbot still
+                    # paces the audio out in real time. Speak only once the
+                    # greeting has been heard (as a person would), or the
+                    # greeting counts as barged-in.
+                    state["greeting_generated"] = True
                 elif ev == "end_tts_audio" and state["phase"] == "reply":
                     done.set()
                     return
@@ -101,6 +112,7 @@ async def main(wav_path: str | None, speech_end_s: float | None) -> dict:
                 key = "greeting" if state["phase"] == "greeting" else "reply"
                 r[key].append(msg.text)
             elif kind == "audio":
+                state["last_audio"] = time.monotonic()
                 if state["phase"] == "greeting" and "greeting_first_audio_s" not in r:
                     r["greeting_first_audio_s"] = round(now, 2)
                     if wav_path is None:
