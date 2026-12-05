@@ -102,6 +102,14 @@ def _decode_pcm16(msg: dict) -> np.ndarray:
 # --------------------------------------------------------------------------
 
 MIN_VAD_ENTRIES = 3
+END_OF_TURN_PROB = 0.8  # gradbot's end-of-turn threshold on vad[2]
+
+# Kyutai STT stops transcribing after 30 min of one stream (LmGen bound).
+# The server ends a stream itself after this much audio, at the first step
+# where the user is silent, or unconditionally after the grace period.
+# gradbot reconnects on end_of_stream for streams that lived >= 20 s.
+DEFAULT_STT_MAX_STREAM_S = 27 * 60.0
+DEFAULT_STT_MAX_STREAM_GRACE_S = 2 * 60.0
 
 
 def _vad_json(step: SttStep) -> list[dict]:
@@ -114,7 +122,12 @@ def _vad_json(step: SttStep) -> list[dict]:
     return vad
 
 
-async def handle_stt(ws: WebSocket, backends: Backends) -> None:
+async def handle_stt(
+    ws: WebSocket,
+    backends: Backends,
+    max_stream_s: float = DEFAULT_STT_MAX_STREAM_S,
+    max_stream_grace_s: float = DEFAULT_STT_MAX_STREAM_GRACE_S,
+) -> None:
     await ws.accept()
     stt = backends.stt
     stream = None
@@ -140,7 +153,9 @@ async def handle_stt(ws: WebSocket, backends: Backends) -> None:
         pending = np.zeros(0, dtype=np.float32)
         step_idx = 0
 
-        async def run_step(frame: np.ndarray) -> None:
+        async def run_step(frame: np.ndarray) -> bool:
+            """Run one frame; True when the stream has lived long enough
+            and should end now."""
             nonlocal step_idx
             step: SttStep = await _infer(backends, stream.step, frame)
             for word in step.words:
@@ -154,16 +169,27 @@ async def handle_stt(ws: WebSocket, backends: Backends) -> None:
                     },
                 )
             step_idx += 1
+            vad = _vad_json(step)
+            total_s = step_idx * frame_s
             await _send(
                 ws,
                 {
                     "type": "step",
                     "step_idx": step_idx - 1,
                     "step_duration_s": frame_s,
-                    "total_duration_s": step_idx * frame_s,
-                    "vad": _vad_json(step),
+                    "total_duration_s": total_s,
+                    "vad": vad,
                 },
             )
+            eps = frame_s / 2
+            if total_s + eps < max_stream_s:
+                return False
+            silent = vad[2]["inactivity_prob"] > END_OF_TURN_PROB
+            return silent or total_s + eps >= max_stream_s + max_stream_grace_s
+
+        async def end_stream() -> None:
+            await _send(ws, {"type": "end_of_stream"})
+            await ws.close()
 
         while True:
             try:
@@ -186,7 +212,10 @@ async def handle_stt(ws: WebSocket, backends: Backends) -> None:
                         pending[: stt.frame_size],
                         pending[stt.frame_size :],
                     )
-                    await run_step(frame)
+                    if await run_step(frame):
+                        log.info("STT stream reached its length limit; ending it")
+                        await end_stream()
+                        return
             elif kind == "flush":
                 await _send(ws, {"type": "flushed", "flush_id": msg.get("flush_id", 0)})
             elif kind == "end_of_stream":
@@ -194,8 +223,7 @@ async def handle_stt(ws: WebSocket, backends: Backends) -> None:
                     frame = np.zeros(stt.frame_size, dtype=np.float32)
                     frame[: len(pending)] = pending
                     await run_step(frame)
-                await _send(ws, {"type": "end_of_stream"})
-                await ws.close()
+                await end_stream()
                 return
             else:
                 await _send_error(ws, f"unexpected message type {kind!r}")
@@ -369,7 +397,11 @@ def _normalize(path: str) -> str:
     return re.sub(r"/+", "/", path).rstrip("/")
 
 
-def create_app(backends: Backends):
+def create_app(
+    backends: Backends,
+    stt_max_stream_s: float = DEFAULT_STT_MAX_STREAM_S,
+    stt_max_stream_grace_s: float = DEFAULT_STT_MAX_STREAM_GRACE_S,
+):
     """Plain ASGI app routing on the path suffix, so any base path (and a
     doubled slash after it) works."""
 
@@ -386,7 +418,7 @@ def create_app(backends: Backends):
         if scope["type"] == "websocket":
             ws = WebSocket(scope, receive, send)
             if path.endswith("/speech/asr"):
-                await handle_stt(ws, backends)
+                await handle_stt(ws, backends, stt_max_stream_s, stt_max_stream_grace_s)
             elif path.endswith("/speech/tts"):
                 await handle_tts(ws, backends)
             else:
