@@ -211,6 +211,128 @@ async def handle_stt(ws: WebSocket, backends: Backends) -> None:
 
 
 # --------------------------------------------------------------------------
+# TTS
+# --------------------------------------------------------------------------
+
+TTS_RATE = 48_000
+TTS_FRAME = 3840  # 80 ms at 48 kHz per audio message
+
+
+def _resample(pcm: np.ndarray, rate: int, target: int = TTS_RATE) -> np.ndarray:
+    pcm = np.asarray(pcm, dtype=np.float32).reshape(-1)
+    if rate == target or len(pcm) == 0:
+        return pcm
+    n_out = int(round(len(pcm) * target / rate))
+    x_out = np.arange(n_out) * (rate / target)
+    return np.interp(x_out, np.arange(len(pcm)), pcm).astype(np.float32)
+
+
+def _to_pcm16(pcm: np.ndarray) -> bytes:
+    return (np.clip(pcm, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+
+
+_DONE = object()
+
+
+async def handle_tts(ws: WebSocket, backends: Backends) -> None:
+    await ws.accept()
+    tts = backends.tts
+    stream = None
+    samples_sent = 0  # at 48 kHz; all times derive from this
+
+    async def emit(chunks) -> None:
+        nonlocal samples_sent
+        while True:
+            chunk = await _infer(backends, next, chunks, _DONE)
+            if chunk is _DONE:
+                return
+            pcm = _resample(chunk.pcm, chunk.sample_rate)
+            if not len(pcm):
+                continue
+            t0 = samples_sent / TTS_RATE
+            dur = len(pcm) / TTS_RATE
+            for w in chunk.words:
+                start = t0 + min(max(w.start_s, 0.0), dur)
+                stop = t0 + min(max(w.stop_s, w.start_s, 0.0), dur)
+                await _send(
+                    ws,
+                    {
+                        "type": "text",
+                        "text": w.text,
+                        "start_s": start,
+                        "stop_s": stop,
+                        "stream_id": 0,
+                    },
+                )
+            for i in range(0, len(pcm), TTS_FRAME):
+                piece = pcm[i : i + TTS_FRAME]
+                start = samples_sent / TTS_RATE
+                samples_sent += len(piece)
+                await _send(
+                    ws,
+                    {
+                        "type": "audio",
+                        "audio": base64.b64encode(_to_pcm16(piece)).decode(),
+                        "start_s": start,
+                        "stop_s": samples_sent / TTS_RATE,
+                        "stream_id": 0,
+                    },
+                )
+
+    try:
+        setup = await _receive_setup(ws)
+        if setup is None:
+            return
+        _json_config(setup)  # validated; padding_bonus/rewrite_rules ignored
+        voice_id = setup.get("voice_id")
+        if not isinstance(voice_id, str):
+            voice_id = None
+        stream = await _infer(backends, tts.new_stream, voice_id)
+        await _send(
+            ws,
+            {
+                "type": "ready",
+                "model_name": setup.get("model_name") or "default",
+                "sample_rate": TTS_RATE,
+                "frame_size": TTS_FRAME,
+                "audio_stream_names": ["audio"],
+                "text_stream_names": ["text"],
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        while True:
+            try:
+                msg = await _receive(ws)
+            except ProtocolError as e:
+                await _send_error(ws, str(e))
+                continue
+            if msg is None:
+                return
+            kind = msg["type"]
+            if kind == "text":
+                text = msg.get("text")
+                if not isinstance(text, str):
+                    await _send_error(ws, "'text' must be a string")
+                    continue
+                await emit(await _infer(backends, stream.push_text, text))
+            elif kind == "end_of_stream":
+                await emit(await _infer(backends, stream.finish))
+                await _send(ws, {"type": "end_of_stream"})
+                await ws.close()
+                return
+            else:
+                await _send_error(ws, f"unexpected message type {kind!r}")
+    except ProtocolError as e:
+        await _send_error(ws, str(e))
+        await ws.close()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if stream is not None:
+            stream.close()
+
+
+# --------------------------------------------------------------------------
 # App
 # --------------------------------------------------------------------------
 
@@ -237,6 +359,8 @@ def create_app(backends: Backends):
             ws = WebSocket(scope, receive, send)
             if path.endswith("/speech/asr"):
                 await handle_stt(ws, backends)
+            elif path.endswith("/speech/tts"):
+                await handle_tts(ws, backends)
             else:
                 await ws.close(code=4404)
 
