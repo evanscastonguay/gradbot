@@ -1,7 +1,13 @@
-"""Combined app that mounts all demos under /<demo_name>/."""
+"""Combined app that mounts all demos under /<demo_name>/.
+
+Set GRADBOT_DEMOS to a comma-separated list of demo names to mount only
+those (e.g. GRADBOT_DEMOS=simple_chat,fantasy_shop). Unset or empty mounts
+every demo.
+"""
 
 import contextlib
 import importlib
+import os
 import sys
 from pathlib import Path
 
@@ -9,13 +15,21 @@ from fastapi import FastAPI
 
 DEMOS_DIR = Path(__file__).parent
 
+_allowlist = {
+    name.strip()
+    for name in os.environ.get("GRADBOT_DEMOS", "").split(",")
+    if name.strip()
+}
+
 # Discover and import each demo before constructing the parent app, so
 # the parent's lifespan can chain into each child's lifespan (FastAPI
 # does not propagate lifespans through `app.mount(...)`).
 demo_names = sorted(
     d.name
     for d in DEMOS_DIR.iterdir()
-    if d.is_dir() and (d / "main.py").exists()
+    if d.is_dir()
+    and (d / "main.py").exists()
+    and (not _allowlist or d.name in _allowlist)
 )
 
 _demos: list[tuple[str, FastAPI]] = []
