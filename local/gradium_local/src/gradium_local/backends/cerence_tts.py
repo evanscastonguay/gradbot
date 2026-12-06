@@ -40,8 +40,9 @@ from .base import TtsStream
 from .base import TtsWord
 from .cerence_common import LANGUAGE
 from .cerence_common import CerenceConfig
+from .cerence_common import Connection
+from .cerence_common import is_transient
 from .cerence_common import missing_packages
-from .cerence_common import secure_channel
 from .cerence_common import unreachable
 from .chunking import WARMUP_TEXT
 from .chunking import ChunkedTtsStream
@@ -52,7 +53,7 @@ log = logging.getLogger("gradium_local.cerence_tts")
 RATE = 16_000
 # Forward audio in pieces of at least this much (Cerence packets: ~0.1 s).
 BATCH_SAMPLES = int(0.16 * RATE)
-TIMEOUT_S = 15.0
+TIMEOUT_S = 8.0  # whole Speak call; a sentence chunk takes ~1-2 s
 _WORD = re.compile(r"\S+")
 
 
@@ -80,7 +81,8 @@ class CerenceSpeaker:
         from cerence.internal.tts.v1alpha1.tts_service_pb2_grpc import TTSServiceStub
 
         self._cfg = cfg
-        self._stub = TTSServiceStub(secure_channel(cfg.tts_host))
+        self._conn = Connection(cfg.tts_host)
+        self._stub_class = TTSServiceStub
 
     def _request(self, text: str):
         from cerence.internal.tts.v1alpha1.tts_codec_pb2 import Codec
@@ -113,19 +115,42 @@ class CerenceSpeaker:
             raise BackendLoadError(unreachable("TTS", self._cfg.tts_host, e)) from None
 
     def speak(self, text: str) -> Iterator[Audio | Marker]:
-        call = self._stub.Speak(
-            self._request(text), metadata=self._cfg.metadata(), timeout=TIMEOUT_S
-        )
-        try:
-            for resp in call:
-                kind = resp.WhichOneof("element")
-                if kind == "audio" and resp.audio.data:
-                    yield Audio(resp.audio.data)
-                elif kind == "metadata":
-                    for event in resp.metadata.event:
-                        yield from _markers(event.info_json)
-        finally:
-            call.cancel()  # no-op when complete; stops an interrupted reply
+        """One `Speak` call. If it fails before producing anything with a
+        transient error (dead or unreachable connection), retry once on a
+        new connection."""
+        import grpc
+
+        for attempt in (1, 2):
+            call = None
+            produced = False
+            try:
+                stub = self._stub_class(self._conn.get())
+                call = stub.Speak(
+                    self._request(text),
+                    metadata=self._cfg.metadata(),
+                    timeout=TIMEOUT_S,
+                )
+                for resp in call:
+                    kind = resp.WhichOneof("element")
+                    if kind == "audio" and resp.audio.data:
+                        produced = True
+                        yield Audio(resp.audio.data)
+                    elif kind == "metadata":
+                        for event in resp.metadata.event:
+                            produced = True
+                            yield from _markers(event.info_json)
+                return
+            except grpc.RpcError as e:
+                self._conn.reset()
+                if produced or attempt == 2 or not is_transient(e):
+                    raise
+                log.warning(
+                    "Cerence TTS call failed (%s); retrying on a new connection",
+                    e.code().name,
+                )
+            finally:
+                if call is not None:
+                    call.cancel()  # no-op when complete; stops an interrupted reply
 
 
 def _markers(info_json: str) -> Iterator[Marker]:

@@ -8,6 +8,7 @@ real code.
 import threading
 import time
 
+import grpc
 import numpy as np
 
 from gradium_local.backends import Backends
@@ -16,13 +17,18 @@ from gradium_local.backends.base import SttStep
 from gradium_local.backends.base import SttStream
 from gradium_local.backends.base import SttWord
 from gradium_local.backends.base import VadPrediction
+from gradium_local.backends.cerence_common import IDLE_RESET_S
+from gradium_local.backends.cerence_common import CerenceConfig
+from gradium_local.backends.cerence_common import Connection
 from gradium_local.backends.cerence_stt import HOLD_PROB
 from gradium_local.backends.cerence_stt import MAX_HOLD_S
+from gradium_local.backends.cerence_stt import STALL_S
 from gradium_local.backends.cerence_stt import AsrResult
 from gradium_local.backends.cerence_stt import AsrWord
 from gradium_local.backends.cerence_stt import CerenceSttStream
 from gradium_local.backends.cerence_tts import RATE
 from gradium_local.backends.cerence_tts import Audio
+from gradium_local.backends.cerence_tts import CerenceSpeaker
 from gradium_local.backends.cerence_tts import CerenceTtsBackend
 from gradium_local.backends.cerence_tts import Marker
 from gradium_local.backends.stub import StubSttBackend
@@ -168,7 +174,10 @@ class FakeRecognizer:
     def warmup(self):
         pass
 
-    def recognize(self, audio):
+    def reset(self):
+        self.resets = getattr(self, "resets", 0) + 1
+
+    def recognize(self, audio, on_call=None):
         script = self.calls[self.opened] if self.opened < len(self.calls) else []
         self.opened += 1
         chunks = iter(audio)
@@ -265,7 +274,7 @@ def test_end_of_turn_is_held_until_cerence_finalizes():
     gate = threading.Event()
 
     class GatedRecognizer(FakeRecognizer):
-        def recognize(self, audio):
+        def recognize(self, audio, on_call=None):
             chunks = iter(audio)
             next(chunks)
             gate.wait(2)
@@ -313,7 +322,7 @@ def test_late_kyutai_words_for_finalized_audio_do_not_hold_end_of_turn():
     gate = threading.Event()
 
     class FinalAfterSixChunks(FakeRecognizer):
-        def recognize(self, audio):
+        def recognize(self, audio, on_call=None):
             chunks = iter(audio)
             for _ in range(6):  # audio up to 0.48 s
                 next(chunks)
@@ -378,3 +387,188 @@ def test_tts_marker_shared_with_the_next_word_is_ignored():
         ("traveler!", 0.2, 0.4),
         ("I", 0.4, 0.6),
     ]
+
+
+# --------------------------------------------------------------------------
+# Resilience: dead or dropped connections (the VPN drops idle connections)
+# --------------------------------------------------------------------------
+
+
+def test_asr_call_silent_while_speech_is_heard_is_reopened():
+    cancelled = threading.Event()
+
+    class SilentRecognizer(FakeRecognizer):
+        """First call never answers (dead connection) until cancelled."""
+
+        def recognize(self, audio, on_call=None):
+            self.opened += 1
+            if self.opened == 1:
+                on_call(cancelled.set)
+                chunks = iter(audio)
+                while not cancelled.is_set():
+                    next(chunks)
+                raise RuntimeError("cancelled")
+            yield AsrResult("final", (_w("hello", 0.0, 0.3),))
+            for _ in audio:
+                pass
+
+    clock = Clock()
+    rec = SilentRecognizer()
+    stream = CerenceSttStream(
+        FakeInner(words_at={0: 0.0, 1: 0.1}, prob=0.1), rec, SR, FRAME, clock=clock
+    )
+    _run(stream, 2)
+    assert not cancelled.is_set()
+    clock.t += STALL_S + 0.1
+    words, _ = _run(stream, 1, until=lambda w: w)
+    stream.close()
+    assert cancelled.is_set()
+    assert rec.resets == 1 and rec.opened == 2
+    assert [w.text for w in words] == ["hello"]
+
+
+class _Transient(grpc.RpcError):
+    def code(self):
+        return grpc.StatusCode.UNAVAILABLE
+
+
+def _speaker(stub_class):
+    speaker = CerenceSpeaker(CerenceConfig.from_env())
+    speaker._stub_class = stub_class
+    speaker._conn = Connection("unused", clock=Clock())
+    speaker._conn.get = lambda: None  # no real channel
+    return speaker
+
+
+class _Resp:
+    def __init__(self, data):
+        self.audio = type("A", (), {"data": data})()
+
+    def WhichOneof(self, _):
+        return "audio"
+
+
+def test_tts_retries_once_on_a_new_connection_before_any_audio():
+    attempts = []
+
+    class Stub:
+        def __init__(self, channel):
+            pass
+
+        def Speak(self, request, metadata, timeout):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise _Transient()
+            call = iter([_Resp(b"\0\0" * 160)])
+            return type(
+                "Call", (), {"__iter__": lambda s: call, "cancel": lambda s: None}
+            )()
+
+    events = list(_speaker(Stub).speak("hi"))
+    assert len(attempts) == 2
+    assert [type(e).__name__ for e in events] == ["Audio"]
+
+
+def test_tts_does_not_retry_after_audio_was_produced():
+    class Stub:
+        def __init__(self, channel):
+            pass
+
+        def Speak(self, request, metadata, timeout):
+            def gen():
+                yield _Resp(b"\0\0" * 160)
+                raise _Transient()
+
+            it = gen()
+            return type(
+                "Call", (), {"__iter__": lambda s: it, "cancel": lambda s: None}
+            )()
+
+    speaker = _speaker(Stub)
+    got = []
+    try:
+        for e in speaker.speak("hi"):
+            got.append(e)
+    except grpc.RpcError:
+        pass
+    else:
+        raise AssertionError("expected the error to propagate")
+    assert len(got) == 1
+
+
+def test_connection_is_renewed_after_idle_time(monkeypatch):
+    from gradium_local.backends import cerence_common
+
+    made = []
+    monkeypatch.setattr(
+        cerence_common, "secure_channel", lambda h: made.append(h) or object()
+    )
+    clock = Clock()
+    conn = Connection("h", clock=clock)
+    first = conn.get()
+    clock.t += IDLE_RESET_S - 1
+    assert conn.get() is first
+    clock.t += IDLE_RESET_S + 1
+    assert conn.get() is not first
+    conn.reset()
+    conn.get()
+    assert len(made) == 3
+
+
+class NeverAnswers(FakeRecognizer):
+    def __init__(self):
+        super().__init__()
+        self.cancelled = threading.Event()
+
+    def recognize(self, audio, on_call=None):
+        self.opened += 1
+        on_call(self.cancelled.set)
+        for _ in audio:
+            if self.cancelled.is_set():
+                raise RuntimeError("cancelled")
+        return
+        yield
+
+
+def test_a_single_stray_kyutai_word_does_not_reopen_the_call():
+    clock = Clock()
+    rec = NeverAnswers()
+    stream = CerenceSttStream(
+        FakeInner(words_at={0: 0.0}, prob=0.95), rec, SR, FRAME, clock=clock
+    )
+    _run(stream, 2)
+    clock.t += STALL_S + 1
+    _run(stream, 2)
+    stream.close()
+    assert rec.opened == 1 and not getattr(rec, "resets", 0)
+
+
+def test_late_kyutai_words_for_finalized_audio_do_not_reopen_the_call():
+    finalized = threading.Event()
+
+    class FinalThenSilent(NeverAnswers):
+        def recognize(self, audio, on_call=None):
+            self.opened += 1
+            on_call(self.cancelled.set)
+            chunks = iter(audio)
+            for _ in range(6):  # audio up to 0.48 s
+                next(chunks)
+            yield AsrResult("final", (_w("hi", 0.0, 0.3),))
+            finalized.set()
+            for _ in chunks:
+                if self.cancelled.is_set():
+                    raise RuntimeError("cancelled")
+
+    clock = Clock()
+    rec = FinalThenSilent()
+    # After the final, Kyutai reports two words for audio before 0.48 s.
+    inner = FakeInner(words_at={8: 0.1, 9: 0.3}, prob=0.95)
+    stream = CerenceSttStream(inner, rec, SR, FRAME, clock=clock)
+    _run(stream, 6)
+    assert finalized.wait(2)
+    _run(stream, 4)
+    clock.t += STALL_S + 1
+    _run(stream, 2)
+    stream.close()
+    # No stall-triggered reopen (close() itself cancels without a reset).
+    assert rec.opened == 1 and not getattr(rec, "resets", 0)

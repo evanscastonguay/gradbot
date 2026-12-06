@@ -105,14 +105,22 @@ Settings (env vars read by the Fake Gradium Server):
 
 Cerence Mode swaps the speech services for the ones the Cerence XUI audio server uses: Cerence's internal cloud ASR (`StreamingRecognize` v1alpha5) and TTS (`Speak` v1alpha1). gradbot's turn-taking and barge-in are unchanged. **This is not offline:** user audio and assistant text go to Cerence cloud, so the Cerence VPN must be up.
 
+Once, online: setup installs the `cerence` extra from Cerence's Artifactory.
+
 ```sh
-# once: setup installs the `cerence` extra from Cerence's Artifactory
 export UV_INDEX_CERENCE_USERNAME=... UV_INDEX_CERENCE_PASSWORD=...
 LOCAL_SPEECH=cerence local/bin/setup
-LOCAL_SPEECH=cerence local/bin/run       # Cerence ASR + Cerence TTS
-LOCAL_STT=cerence local/bin/run          # Cerence ASR + Kokoro
-LOCAL_TTS=cerence local/bin/run          # Kyutai STT + Cerence TTS
 ```
+
+Then one of (Cerence ASR + Cerence TTS; Cerence ASR + Kokoro; Kyutai STT + Cerence TTS):
+
+```sh
+LOCAL_SPEECH=cerence local/bin/run
+LOCAL_STT=cerence local/bin/run
+LOCAL_TTS=cerence local/bin/run
+```
+
+`run` stays in the foreground: Ctrl-C stops everything it started. From another terminal: `pkill -f localmode.run`. (Paste commands one per line, without trailing `# comments`: zsh does not treat `#` as a comment in an interactive shell by default.)
 
 To keep these settings, copy `local/local.env.example` to `local/local.env` (gitignored, keep it `chmod 600`) and fill in the credentials. `local/bin/setup` and `local/bin/run` load it, so plain `local/bin/setup` / `local/bin/run` then start Cerence Mode. Values set in your shell still win (`LOCAL_SPEECH=kyutai local/bin/run` for the offline stack). Remove or rename the file to go back to Local Mode.
 
@@ -122,6 +130,10 @@ How it works (`local/gradium_local/src/gradium_local/backends/cerence_*.py`):
 - **Credentials**: none in code. It reuses the XUI audio server's configuration IDs (ASR `asr:xui-xeu-…`, TTS `tts:xui-2cbadbc3-…`, header `cerence-cli-configuration-id: xuigen2`); access is gated by the network. Override with `GRADIUM_LOCAL_CERENCE_ASR_CID`, `_TTS_CID`, `_VOICE`, `_CLI_ID`, `_ASR_HOST`, `_TTS_HOST`.
 
 If the VPN is down, the Fake Gradium Server stops at warm-up with "Cerence ASR/TTS is not answering … is the VPN connected?". There is no fallback to the local backends.
+
+Dropped connections: the VPN silently drops idle connections. A fresh connection is used after 30 s idle; a TTS call that fails before any audio is retried once on a new connection; an ASR call that stays silent 4 s while the user is heard speaking is reopened on a new connection. Each recovery logs a WARNING in `local/logs/gradium-local.log`.
+
+Check the demo end to end without a microphone (works in Local Mode too): with `run` up, `demos/.venv/bin/python local/localmode/src/localmode/browser_probe.py` drives simple_chat's own websocket exactly like the page (Ogg/Opus audio of the weather fixture, needs `ffmpeg`) and prints what was heard, what the bot said, and PASS/FAIL. If the VPN itself is down mid-session, the bot goes silent and the log shows `UNAVAILABLE … Handshake read failed`: reconnect the VPN and reload the page.
 
 Measured on the real gradbot engine (ticket 07, scripted speech): the bot stops talking ~0.5 s after the user starts (Kyutai's signal, as in Local Mode); the first Cerence word arrives ~0.9 s after speech starts; end of turn ~0.9–1.1 s after speech ends (Local Mode: ~0.6 s); TTS first audio ~0.65–0.75 s after the first reply words.
 

@@ -38,6 +38,7 @@ import queue
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -52,8 +53,8 @@ from .base import SttStream
 from .base import SttWord
 from .base import VadPrediction
 from .cerence_common import CerenceConfig
+from .cerence_common import Connection
 from .cerence_common import missing_packages
-from .cerence_common import secure_channel
 from .cerence_common import unreachable
 
 log = logging.getLogger("gradium_local.cerence_stt")
@@ -63,6 +64,14 @@ ASR_RATE = 16_000
 HOLD_PROB = 0.5
 MAX_HOLD_S = 2.0
 RETRY_S = 0.5
+# Kyutai heard speech but Cerence answered nothing for this long: the call
+# is presumed dead (connection dropped silently); cancel it and reopen on a
+# new connection. Cerence normally answers within ~1 s.
+STALL_S = 4.0
+# ...counting only Kyutai words for audio Cerence has not finalized (Kyutai
+# reports words late, often after Cerence's final for the same audio), and
+# at least this many (Kyutai sometimes reports a stray word in silence).
+STALL_MIN_WORDS = 2
 WARMUP_TIMEOUT_S = 10.0
 
 
@@ -82,8 +91,15 @@ class AsrResult:
 class Recognizer(Protocol):
     def warmup(self) -> None: ...
 
-    def recognize(self, audio: Iterable[bytes]) -> Iterator[AsrResult]:
-        """One Cerence call: stream s16le 16 kHz chunks, yield results."""
+    def recognize(
+        self, audio: Iterable[bytes], on_call: Callable[[Callable], None] | None = None
+    ) -> Iterator[AsrResult]:
+        """One Cerence call: stream s16le 16 kHz chunks, yield results.
+        `on_call` receives a function that cancels the call."""
+        ...
+
+    def reset(self) -> None:
+        """Use a new connection for the next call."""
         ...
 
 
@@ -92,7 +108,11 @@ class CerenceRecognizer:
         from cerence.internal.asr.v1alpha5.asr_pb2_grpc import SpeechServiceStub
 
         self._cfg = cfg
-        self._stub = SpeechServiceStub(secure_channel(cfg.asr_host))
+        self._conn = Connection(cfg.asr_host)
+        self._stub_class = SpeechServiceStub
+
+    def reset(self) -> None:
+        self._conn.reset()
 
     def _config_request(self):
         from cerence.internal.asr.v1alpha5.asr_pb2 import StreamingRecognizeRequest
@@ -142,7 +162,10 @@ class CerenceRecognizer:
             raise BackendLoadError(unreachable("ASR", self._cfg.asr_host, e)) from None
 
     def recognize(
-        self, audio: Iterable[bytes], timeout: float | None = None
+        self,
+        audio: Iterable[bytes],
+        on_call: Callable[[Callable], None] | None = None,
+        timeout: float | None = None,
     ) -> Iterator[AsrResult]:
         from cerence.internal.asr.v1alpha5.asr_pb2 import StreamingRecognizeRequest
 
@@ -151,9 +174,12 @@ class CerenceRecognizer:
             for pcm in audio:
                 yield StreamingRecognizeRequest(audio_content=pcm)
 
-        call = self._stub.StreamingRecognize(
+        stub = self._stub_class(self._conn.get())
+        call = stub.StreamingRecognize(
             requests(), metadata=self._cfg.metadata(), timeout=timeout
         )
+        if on_call is not None:
+            on_call(call.cancel)
         try:
             for resp in call:
                 results = resp.response.results
@@ -215,6 +241,9 @@ class CerenceSttStream(SttStream):
         self._heard_wall = 0.0
         self._final_until = -1.0
         self._consumed = 0.0  # stream time of the audio sent to Cerence
+        self._cancel_call: Callable | None = None  # cancels the current call
+        self._unanswered_since: float | None = None  # speech, no Cerence reply
+        self._unanswered_words = 0
         self._idx = 0
         self._closed = threading.Event()
         self._thread = threading.Thread(
@@ -231,6 +260,9 @@ class CerenceSttStream(SttStream):
         self._audio.put((t, _to_asr_pcm(frame, self._rate)))
         for w in inner.words:
             self._heard(w.start_s)
+        with self._lock:
+            final_until = self._final_until
+        self._check_stall(sum(w.start_s > final_until for w in inner.words))
         words = []
         while self._words:
             words.append(self._words.popleft())
@@ -246,6 +278,33 @@ class CerenceSttStream(SttStream):
         self._closed.set()
         self._audio.put(None)
         self._inner.close()
+        with self._lock:
+            cancel = self._cancel_call
+        if cancel is not None:
+            cancel()  # do not leave a call open on a dead connection
+
+    def _check_stall(self, new_words: int) -> None:
+        with self._lock:
+            now = self._clock()
+            if new_words and self._unanswered_since is None:
+                self._unanswered_since = now
+            self._unanswered_words += new_words
+            stalled = (
+                self._unanswered_since is not None
+                and self._unanswered_words >= STALL_MIN_WORDS
+                and now - self._unanswered_since > STALL_S
+            )
+            if stalled:
+                self._unanswered_since = None
+                self._unanswered_words = 0
+            cancel = self._cancel_call if stalled else None
+        if cancel is not None:
+            log.warning(
+                "Cerence ASR silent for %.0f s while speech was heard; "
+                "reopening on a new connection",
+                STALL_S,
+            )
+            cancel()
 
     def _heard(self, stream_t: float) -> None:
         with self._lock:
@@ -265,13 +324,24 @@ class CerenceSttStream(SttStream):
         while not self._closed.is_set():
             offset: list[float] = []  # stream time of this call's first audio
             try:
-                for result in self._rec.recognize(self._call_audio(offset)):
+                for result in self._rec.recognize(
+                    self._call_audio(offset), on_call=self._set_cancel
+                ):
                     self._on_result(result, offset[0] if offset else 0.0)
-            except Exception as e:  # network blip: log, reopen
+            except Exception as e:  # network blip or stall: new connection
                 if self._closed.is_set():
                     return
-                log.warning("Cerence ASR call failed (%s); reopening", e)
+                code = getattr(e, "code", lambda: None)()
+                log.warning(
+                    "Cerence ASR call ended (%s); reopening",
+                    code.name if code is not None else e,
+                )
+                self._rec.reset()
                 self._closed.wait(RETRY_S)
+
+    def _set_cancel(self, cancel: Callable) -> None:
+        with self._lock:
+            self._cancel_call = cancel
 
     def _call_audio(self, offset: list[float]) -> Iterator[bytes]:
         while not self._closed.is_set():
@@ -288,6 +358,9 @@ class CerenceSttStream(SttStream):
             yield pcm
 
     def _on_result(self, result: AsrResult, offset: float) -> None:
+        with self._lock:
+            self._unanswered_since = None
+            self._unanswered_words = 0
         if result.kind == "partial":
             if result.words:
                 self._heard(offset + result.words[-1].start_s)

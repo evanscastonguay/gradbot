@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import threading
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -83,6 +85,46 @@ def secure_channel(host: str):
     import grpc
 
     return grpc.secure_channel(host, grpc.ssl_channel_credentials())
+
+
+# A connection left idle can die silently (VPN / NAT drop it): the next call
+# then hangs until its deadline. Like the XUI audio server (one channel per
+# session), use a fresh channel after this much idle time.
+IDLE_RESET_S = 30.0
+
+
+class Connection:
+    """A gRPC channel to one host, renewed after idle time or on `reset()`.
+
+    Old channels are dropped, not closed: calls still running on them (an
+    other session's ASR stream) finish normally."""
+
+    def __init__(self, host: str, clock=time.monotonic):
+        self._host = host
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._channel = None
+        self._used = 0.0
+
+    def get(self):
+        with self._lock:
+            now = self._clock()
+            if self._channel is None or now - self._used > IDLE_RESET_S:
+                self._channel = secure_channel(self._host)
+            self._used = now
+            return self._channel
+
+    def reset(self) -> None:
+        with self._lock:
+            self._channel = None
+
+
+def is_transient(err: Exception) -> bool:
+    """A failure a new connection may cure (dead or unreachable channel)."""
+    import grpc
+
+    code = getattr(err, "code", lambda: None)()
+    return code in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED)
 
 
 def unreachable(service: str, host: str, err: Exception) -> str:
